@@ -13,6 +13,8 @@ const pause = { held: false, meeting: false, partial: null, last: null };
 // The finished pause phrase stays on screen this long, so it can be read out to the call.
 const PAUSE_SHOWN_MS = 30_000;
 const root = document.getElementById('app');
+// A task being dragged to a new place in its list, see the reordering handlers.
+let reorder = null;
 
 // Small DOM helper: h('button.primary', { onclick }, 'text', child…)
 function h(spec, props, ...children) {
@@ -65,6 +67,12 @@ const addDays = (iso, n) => {
   const d = date(iso);
   d.setDate(d.getDate() + n);
   return isoOf(d);
+};
+// The working day after `iso`: weekends are skipped, as in the day strip.
+const nextWorkday = (iso) => {
+  let d = addDays(iso, 1);
+  while ([0, 6].includes(date(d).getDay())) d = addDays(d, 1);
+  return d;
 };
 const dayShort = (iso) => (iso === null ? 'Пізніше' : `${WEEKDAYS[date(iso).getDay()]} ${date(iso).getDate()}`);
 const dayName = (iso) => {
@@ -119,8 +127,10 @@ async function refresh() {
 }
 
 function draw() {
+  if (reorder?.started) return; // the drop refreshes
   document.body.classList.toggle('active', ui.active);
   document.documentElement.style.setProperty('--opacity', ui.snap.settings.opacity / 100);
+  document.documentElement.style.setProperty('--active-opacity', ui.snap.settings.active_opacity / 100);
   const view = ui.active ? views[ui.view] : inactive;
   root.replaceChildren(...view().filter(Boolean));
   for (const el of root.querySelectorAll('.subs')) el.scrollTop = el.scrollHeight;
@@ -130,12 +140,69 @@ function draw() {
 
 function go(view) {
   ui.view = view;
+  ui.auth = undefined; // checked again on the next visit to the settings
+  ui.openApps = null;
   ui.editing = null;
   refresh().catch(console.error);
 }
 
+// While active the window moves when dragged by any empty spot. Not by controls, anything clickable,
+// text worth selecting, or a scrollbar. Its edges resize it (Windows does that).
+const NOT_DRAGGABLE = 'button, input, textarea, select, option, a, label, [contenteditable], .subs, .task';
+function draggable(target, e) {
+  if (target.closest(NOT_DRAGGABLE)) return false;
+  for (let el = target; el && el !== root.parentElement; el = el.parentElement) {
+    if (el.onclick || el.onmousedown || el.ondblclick) return false;
+  }
+  // A click on a scrollbar lands on the scrolling element, outside its client area.
+  return e.offsetX <= target.clientWidth && e.offsetY <= target.clientHeight;
+}
+root.addEventListener('mousedown', (e) => {
+  if (!ui.active || e.button !== 0 || e.detail > 1 || !draggable(e.target, e)) return;
+  e.preventDefault();
+  window.__TAURI__.window.getCurrentWindow().startDragging().catch(console.error);
+});
+
+// Open tasks are reordered by dragging them up or down. A move of a few pixels starts it, so a plain
+// click on the title still opens the task. Redraws wait until the drop: they would replace the rows.
+root.addEventListener('mousedown', (e) => {
+  const row = e.target.closest('.task.open');
+  if (!ui.active || e.button !== 0 || !row || e.target.closest('select, input, textarea, .acts')) return;
+  reorder = { row, startY: e.clientY, grab: e.clientY - row.getBoundingClientRect().top, started: false };
+});
+document.addEventListener('mousemove', (e) => {
+  if (!reorder) return;
+  const { row } = reorder;
+  if (!reorder.started) {
+    if (Math.abs(e.clientY - reorder.startY) < 5) return;
+    reorder.started = true;
+    row.classList.add('dragging');
+    document.body.classList.add('reordering');
+  }
+  const others = [...row.parentElement.querySelectorAll('.task.open')].filter((r) => r !== row);
+  const before = others.find((r) => { const b = r.getBoundingClientRect(); return e.clientY < b.top + b.height / 2; });
+  if (before && row.nextElementSibling !== before) before.before(row);
+  else if (!before && others.length && others.at(-1).nextElementSibling !== row) others.at(-1).after(row);
+  // The row follows the mouse from wherever the list now puts it.
+  row.style.transform = '';
+  row.style.transform = `translateY(${e.clientY - reorder.grab - row.getBoundingClientRect().top}px)`;
+});
+document.addEventListener('mouseup', () => {
+  if (!reorder) return;
+  const { row, started } = reorder;
+  reorder = null;
+  if (!started) return;
+  // The mouseup ends over the title button: that click must not open the task.
+  document.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); }, { capture: true, once: true });
+  row.classList.remove('dragging');
+  row.style.transform = '';
+  document.body.classList.remove('reordering');
+  const ids = [...row.parentElement.querySelectorAll('.task.open')].map((r) => Number(r.dataset.id));
+  act(() => call('reorder_tasks', { ids }))();
+});
+
+// Kept for the places that mark a drag area; any empty spot drags now.
 function drag(el) {
-  el.setAttribute('data-tauri-drag-region', '');
   return el;
 }
 
@@ -201,15 +268,36 @@ function inactive() {
   ];
 }
 
+// Deleting from the list takes a second click on the same button; `ui.deleting` keeps the asked
+// task across redraws and forgets it after a while.
+let deletingTimer;
+function askDelete(id) {
+  ui.deleting = id;
+  clearTimeout(deletingTimer);
+  deletingTimer = setTimeout(() => { ui.deleting = null; draw(); }, 4000);
+  draw();
+}
+
 function taskRow(t) {
+  const sure = ui.deleting === t.id;
+  const remove = h(`button${sure ? '.bad' : ''}`, {
+    title: 'Видалити задачу',
+    onclick: sure
+      ? act(async () => { ui.deleting = null; await call('delete_task', { id: t.id }); })
+      : () => askDelete(t.id),
+  }, sure ? 'Точно видалити?' : '✕');
   const start = act(() => call('set_started', { id: t.id, started: !t.started }));
-  const days = ui.snap.tabs.map((tab) => tab.day).filter((d) => d !== t.day);
+  // «на завтра»: the working day after the task's own day, so the task moves one day on.
+  const next = t.day && nextWorkday(t.day);
+  const days = ui.snap.tabs.map((tab) => tab.day).filter((d) => d !== t.day && d !== next);
   const move = h('select', {
     title: 'Перенести',
     style: 'width:auto;padding:1px 4px;font-size:11px',
     onchange: act((e) => call('move_task', { id: t.id, day: e.target.value || null })),
-  }, h('option', { disabled: true, selected: true }, 'на…'), days.map((d) => h('option', { value: d ?? '' }, d ? dayName(d) : 'Пізніше')));
-  return h(`div.task${t.done ? '.done' : ''}`, {},
+  }, h('option', { disabled: true, selected: true }, 'на…'),
+  next && h('option', { value: next }, `на завтра · ${dayShort(next)}`),
+  days.map((d) => h('option', { value: d ?? '' }, d ? dayName(d) : 'Пізніше')));
+  return h(`div.task${t.done ? '.done' : '.open'}${sure ? '.asking' : ''}`, { 'data-id': t.id },
     h(`button.check${t.done ? '.done' : t.started ? '.started' : ''}`, {
       title: t.done ? 'Відкрити знову' : 'Готово',
       onclick: act(() => call('set_done', { id: t.id, done: !t.done })),
@@ -217,44 +305,79 @@ function taskRow(t) {
     h('button.title.clip', { title: t.body || t.title, onclick: () => { ui.editing = t; ui.view = 'edit'; draw(); } }, t.title),
     t.started && !t.done && h('span.dim', {}, 'в роботі'),
     h('span.dim', {}, carried(t)),
-    !t.done && h('span.acts', {},
-      h('button', { onclick: start, title: 'Позначити, що робота почалась (потрапить у звіт)' }, t.started ? '■' : '▶'), move),
+    h('span.acts', {},
+      !t.done && h('button', { onclick: start, title: 'Позначити, що робота почалась (потрапить у звіт)' }, t.started ? '■' : '▶'),
+      !t.done && move, remove),
     projectLabel(t.project_id) && h('span.chip', {}, projectLabel(t.project_id)));
 }
 
-// Project picker shared by the quick task and the editor. `form.project` is the result.
+// Client and project picker shared by the quick task and the editor. `form.project` is the result.
+// A client may have several projects; a project with an empty name stands for the client as a whole.
+// The projects come most recently used first, so the first one of a client is its latest.
 function projectPicker(form) {
   const box = h('div.col');
   let filter = '';
-  let adding = false;
+  // null, 'client' (new client and its first project) or 'project' (new project of the chosen client).
+  let adding = null;
+  const current = () => ui.snap.projects.find((p) => p.id === form.project);
+  let client = current()?.client ?? null;
+  const clients = () => [...new Set(ui.snap.projects.map((p) => p.client))];
+  const projectsOf = (c) => ui.snap.projects.filter((p) => p.client === c);
+  const chip = (on, text, onclick) => h(`button.choice${on ? '.on' : ''}`, { type: 'button', onclick }, text);
+  const plus = (what, text) => h(`button.choice.ghost${adding === what ? '.on' : ''}`, { type: 'button',
+    onclick: () => { adding = adding === what ? null : what; paint(); } }, text);
+
+  const clientList = h('div.row.wrap');
+  const projectList = h('div.row.wrap');
+  const projectRow = h('div.col', {}, h('label', {}, 'Проєкт'), projectList);
+  const newClient = h('input', { placeholder: 'Замовник' });
+  const newName = h('input', { placeholder: 'Проєкт (необов’язково)' });
+  const newRow = h('div.row', {}, newClient, newName, h('button', { type: 'button', onclick: () => add() }, 'Додати'));
+  newRow.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); add(); } });
+
   const paint = () => {
-    const shown = ui.snap.projects.filter((p) => projectLabel(p.id).toLowerCase().includes(filter.toLowerCase()));
-    const choice = (id, text) =>
-      h(`button.choice${form.project === id ? '.on' : ''}`, { type: 'button', onclick: () => { form.project = id; paint(); } }, text);
-    list.replaceChildren(...shown.slice(0, 8).map((p) => choice(p.id, projectLabel(p.id))), choice(null, 'Без проєкту'),
-      h('button.choice.ghost', { type: 'button', onclick: () => { adding = !adding; paint(); } }, '+ Новий'));
+    const f = filter.toLowerCase();
+    const shown = clients().filter((c) => !f || c.toLowerCase().includes(f)
+      || projectsOf(c).some((p) => p.name.toLowerCase().includes(f)));
+    clientList.replaceChildren(
+      ...shown.slice(0, 10).map((c) => chip(client === c, c, () => {
+        client = c;
+        form.project = projectsOf(c)[0].id;
+        adding = null;
+        paint();
+      })),
+      chip(form.project === null, 'Без замовника', () => { client = null; form.project = null; adding = null; paint(); }),
+      plus('client', '+ Новий замовник'));
+    projectRow.style.display = client ? '' : 'none';
+    if (client) {
+      projectList.replaceChildren(
+        ...projectsOf(client).map((p) => chip(form.project === p.id, p.name || 'Без проєкту',
+          () => { form.project = p.id; paint(); })),
+        plus('project', '+ Новий проєкт'));
+    }
     newRow.style.display = adding ? 'flex' : 'none';
+    newClient.style.display = adding === 'client' ? '' : 'none';
+    newName.placeholder = adding === 'client' ? 'Проєкт (необов’язково)' : `Новий проєкт для «${client}»`;
   };
-  const list = h('div.row.wrap');
-  const client = h('input', { placeholder: 'Замовник' });
-  const name = h('input', { placeholder: 'Проєкт (необов’язково)' });
+
   const add = async () => {
+    const c = adding === 'client' ? newClient.value : client;
     try {
-      form.project = await call('add_project', { client: client.value, name: name.value });
+      form.project = await call('add_project', { client: c, name: newName.value });
       ui.snap.projects = (await call('snapshot', { day: ui.snap.today })).projects;
-      adding = false;
+      client = current()?.client ?? null;
+      adding = null;
+      newClient.value = newName.value = '';
       paint();
     } catch (e) {
       console.error(e);
     }
   };
-  const newRow = h('div.row', {
-    onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); add(); } },
-  }, client, name, h('button', { type: 'button', onclick: add }, 'Додати'));
+
   box.append(
-    h('div.row', {}, h('label.grow', {}, 'Проєкт / замовник'),
-      ui.snap.projects.length > 5 && h('input', { placeholder: 'Пошук', style: 'width:140px', oninput: (e) => { filter = e.target.value; paint(); } })),
-    list, newRow);
+    h('div.row', {}, h('label.grow', {}, 'Замовник'),
+      clients().length > 6 && h('input', { placeholder: 'Пошук', style: 'width:140px', oninput: (e) => { filter = e.target.value; paint(); } })),
+    clientList, projectRow, newRow);
   paint();
   return box;
 }
@@ -281,6 +404,144 @@ function taskForm(title, form, submitText, onsubmit, extra) {
   ];
 }
 
+// Claude sign-in through `ant auth login`. The state lives in `ui`: every refresh draws the view anew.
+// ui.auth: undefined (not checked), null (checking), or what `claude_auth_source` returned.
+// ui.login: null, { busy }, or { url, busy } while the page in the browser waits for the code.
+function loadAuth() {
+  ui.auth = null;
+  invoke('claude_auth_source').then((source) => (ui.auth = source), () => (ui.auth = 'none')).finally(() => ui.snap && draw());
+}
+
+async function startLogin() {
+  ui.login = { busy: true };
+  draw();
+  try {
+    ui.login = { url: await call('start_claude_login') };
+  } catch {
+    ui.login = null;
+  }
+  draw();
+}
+
+async function finishLogin(code) {
+  ui.login.busy = true;
+  draw();
+  try {
+    toast(await call('finish_claude_login', { code }), true);
+    loadAuth();
+  } catch {
+    // The login is used up either way: the button starts a new one.
+  }
+  ui.login = null;
+  draw();
+}
+
+function cancelLogin() {
+  ui.login = null;
+  invoke('cancel_claude_login').catch(console.error);
+  draw();
+}
+
+function claudeLogin() {
+  const login = ui.login;
+  if (login?.url) {
+    const code = h('input', { placeholder: 'Код зі сторінки входу', autocomplete: 'off', 'data-focus': '',
+      onkeydown: (e) => e.key === 'Enter' && finishLogin(code.value) });
+    return h('div.col', {}, h('label', {}, 'Claude'),
+      h('span.dim', {}, 'Сторінка входу відкрилася в браузері. Увійди, і вона покаже код: встав його сюди.'),
+      h('div.row', {}, code,
+        h('button', { onclick: () => finishLogin(code.value), disabled: !!login.busy }, login.busy ? 'Перевіряю…' : 'Готово'),
+        h('button.ghost', { onclick: cancelLogin }, 'Скасувати')),
+      h('button.ghost', { style: 'align-self:flex-start', onclick: () => navigator.clipboard.writeText(login.url)
+        .then(() => toast('Посилання скопійовано', true), () => toast('Не вдалося скопіювати')) },
+      'Браузер не відкрився? Скопіювати посилання'));
+  }
+  const text = {
+    key: 'Використовується збережений ключ API нижче.',
+    ant: 'Вхід у Claude виконано.',
+    expired: 'Вхід у Claude закінчився або ще не виконаний: звіт складатиметься з назв задач.',
+    none: 'Для входу потрібен ant (Anthropic CLI) у Windows або WSL: звіт складатиметься з назв задач.',
+  }[ui.auth] ?? 'Перевіряю…';
+  const button = ['ant', 'expired'].includes(ui.auth) && h('button', { onclick: startLogin, disabled: !!login?.busy },
+    login?.busy ? 'Відкриваю…' : ui.auth === 'ant' ? 'Увійти знову' : 'Увійти');
+  return h('div.col', {}, h('label', {}, 'Claude'), h('div.row', {}, h(ui.auth === 'expired' ? 'span.bad.grow' : 'span.muted.grow', {}, text), button));
+}
+
+// «Почати роботу» opens the work apps, «Завершити роботу» closes them. `ui.work`: what is under way.
+async function work(command, busyText) {
+  ui.work = busyText;
+  draw();
+  try {
+    toast(await call(command), true);
+  } catch {
+    // call() showed the error
+  }
+  ui.work = null;
+  draw();
+}
+
+function workButtons() {
+  const apps = ui.snap.settings.work_apps;
+  if (!apps.length) {
+    return h('div.row', {}, h('button.ghost', { onclick: () => go('settings') }, '+ Робочі програми, що відкриваються разом'));
+  }
+  return h('div.row', {},
+    h('button.primary', { onclick: () => work('start_work', 'Відкриваю…'), disabled: !!ui.work, title: apps.map((a) => a.name).join(', ') },
+      ui.work === 'Відкриваю…' ? 'Відкриваю…' : '▶ Почати роботу'),
+    h('button', { onclick: () => work('finish_work', 'Закриваю…'), disabled: !!ui.work, title: `Закрити: ${apps.map((a) => a.name).join(', ')}` },
+      ui.work === 'Закриваю…' ? 'Закриваю…' : '■ Завершити роботу'),
+    h('span.dim.grow.clip', {}, apps.map((a) => a.name).join(', ')));
+}
+
+// Settings: start with Windows, and the work apps. `ui.openApps`: apps with a window open, to pick from.
+function workAppsSettings(s, save) {
+  const has = (app) => s.work_apps.some((a) => a.path.toLowerCase() === app.path.toLowerCase());
+  const add = (app) => { if (!has(app)) { s.work_apps = [...s.work_apps, app]; save(); } };
+  const pick = () => {
+    ui.openApps = [];
+    draw();
+    call('open_apps').then((list) => { ui.openApps = list; draw(); }, () => { ui.openApps = null; draw(); });
+  };
+  const path = h('input', { placeholder: 'Або шлях до .exe', autocomplete: 'off' });
+  const addPath = () => {
+    const p = path.value.trim().replace(/^"|"$/g, '');
+    if (!/\.exe$/i.test(p)) return toast('Потрібен шлях до .exe');
+    const name = p.split(/[\\/]/).pop().replace(/\.exe$/i, '');
+    add({ name: name.charAt(0).toUpperCase() + name.slice(1), path: p, app_id: null });
+  };
+  const offered = (ui.openApps || []).filter((a) => !has(a));
+  return h('div.col', {},
+    h('label.row', {}, h('input', { type: 'checkbox', checked: s.autostart,
+      onchange: (e) => { s.autostart = e.target.checked; save(); } }), 'Запускати Sidekick разом з Windows'),
+    h('label', {}, 'Робочі програми: «Почати роботу» відкриває їх, «Завершити роботу» закриває'),
+    h('div.row.wrap', {},
+      s.work_apps.map((a) => h('span.chip', { title: a.app_id || a.path }, a.name, ' ',
+        h('button.ghost', { style: 'padding:0 4px', title: 'Прибрати', onclick: () => {
+          s.work_apps = s.work_apps.filter((x) => x !== a);
+          save();
+        } }, '✕'))),
+      !s.work_apps.length && h('span.muted', {}, 'Поки жодної.')),
+    ui.openApps === null
+      ? h('button.ghost', { style: 'align-self:flex-start', onclick: pick }, '+ Додати з відкритих програм')
+      : h('div.row.wrap', {},
+        !ui.openApps.length ? h('span.muted', {}, 'Шукаю…')
+          : offered.length ? offered.map((a) => h('button.choice', { title: a.app_id || a.path, onclick: () => add(a) }, `+ ${a.name}`))
+            : h('span.muted', {}, 'Усі відкриті програми вже в списку.'),
+        h('button.ghost', { onclick: () => { ui.openApps = null; draw(); } }, 'Готово')),
+    h('div.row', { onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); addPath(); } } },
+      path, h('button', { onclick: addPath }, 'Додати')),
+    h('span.dim', {}, 'Закриття спершу просить програми закритися самим, а через 5 секунд закриває ті, що лишилися (наприклад, сховані в трей).'));
+}
+
+// The project for tasks typed into the list: the user's last pick, at first the most recent project.
+// undefined: not picked yet; null: no client.
+function newProject() {
+  if (ui.newProject !== undefined && (ui.newProject === null || ui.snap.projects.some((p) => p.id === ui.newProject))) {
+    return ui.newProject;
+  }
+  return ui.snap.projects[0]?.id ?? null;
+}
+
 const views = {
   tasks() {
     const tabs = ui.snap.tabs.map((t) => {
@@ -293,19 +554,27 @@ const views = {
       'data-focus': '',
       onkeydown: async (e) => {
         if (e.key !== 'Enter' || !input.value.trim()) return;
-        const last = ui.snap.projects[0];
         await act(() => call('add_task', {
-          title: input.value, body: '', project: last ? last.id : null, day: ui.day === 'later' ? null : ui.day,
+          title: input.value, body: '', project: newProject(), day: ui.day === 'later' ? null : ui.day,
         }))();
       },
     });
+    // Where the new task goes: grouped by client; the choice stays until changed.
+    const byClient = Map.groupBy(ui.snap.projects, (p) => p.client);
+    const where = h('select', {
+      title: 'Замовник і проєкт нової задачі',
+      style: 'width:auto;max-width:45%',
+      onchange: (e) => (ui.newProject = e.target.value ? Number(e.target.value) : null),
+    }, h('option', { value: '', selected: newProject() === null }, 'Без замовника'),
+    [...byClient].map(([client, projects]) => h('optgroup', { label: client },
+      projects.map((p) => h('option', { value: p.id, selected: newProject() === p.id }, p.name ? `${client} · ${p.name}` : client)))));
     return [
       header(),
       h('div.days', {}, tabs),
+      workButtons(),
       h('div.scroll', {}, ui.snap.tasks.map(taskRow), !ui.snap.tasks.length && h('span.muted', {}, 'Тут поки нічого немає.')),
-      h('div.row', {}, h('div.grow', {}, input),
-        h('span.muted', {}, `${hotkeyLabel(ui.snap.settings.quick_hotkey)} з буфера`)),
-      ui.snap.projects[0] && h('span.dim', {}, `Нова задача піде в «${projectLabel(ui.snap.projects[0].id)}», змінити можна в самій задачі.`),
+      h('div.row', {}, h('div.grow', {}, input), where),
+      h('span.dim', {}, `${hotkeyLabel(ui.snap.settings.quick_hotkey)}: задача з буфера.`),
     ];
   },
 
@@ -443,7 +712,7 @@ const views = {
         const result = await call('generate_report', { day });
         rows = result.report.rows;
         unassigned = result.report.unassigned;
-        if (!result.by_claude) toast('Ключа Claude API немає: записи складено з назв задач і комітів. Ключ додається в налаштуваннях.', true);
+        if (!result.by_claude) toast('Немає входу в Claude: записи складено з назв задач і комітів. Увійти можна в налаштуваннях.', true);
       } catch (e) {
         console.error(e);
       }
@@ -528,19 +797,26 @@ const views = {
       if (!devices.cable.options.length) devices.cable.append(h('option', { value: s.cable_device }, 'VB-Cable не знайдено'));
     }).catch(console.error);
     const keyInput = h('input', { type: 'password', placeholder: 'sk-ant-…', autocomplete: 'off' });
-    const keyState = h('span.muted');
-    call('has_api_key').then((yes) => (keyState.textContent = yes ? 'Ключ є.' : 'Ключа немає, звіт складатиметься з назв задач.')).catch(console.error);
-    const opacity = h('input', {
-      type: 'range', min: 20, max: 100, value: s.opacity,
-      oninput: () => document.documentElement.style.setProperty('--opacity', opacity.value / 100),
-      onchange: () => { s.opacity = Number(opacity.value); save(); },
-    });
+    if (ui.auth === undefined) loadAuth();
+    const slider = (field, cssVar) => {
+      const input = h('input', {
+        type: 'range', min: 20, max: 100, value: s[field],
+        oninput: () => document.documentElement.style.setProperty(cssVar, input.value / 100),
+        onchange: () => { s[field] = Number(input.value); save(); },
+      });
+      return input;
+    };
     return [
       header(),
       h('div.scroll', { style: 'gap:10px' },
         h('div.row', {}, h('label.col.grow', {}, 'Активувати вікно', hotkey('toggle_hotkey')),
           h('label.col.grow', {}, 'Задача з буфера', hotkey('quick_hotkey'))),
-        h('label.col', {}, 'Непрозорість неактивного вікна', opacity),
+        h('div.row', {}, h('label.col.grow', {}, 'Непрозорість неактивного вікна', slider('opacity', '--opacity')),
+          h('label.col.grow', {}, 'Непрозорість активного вікна', slider('active_opacity', '--active-opacity'))),
+        h('label.row', {}, h('input', { type: 'checkbox', checked: s.show_in_capture,
+          onchange: (e) => { s.show_in_capture = e.target.checked; save(); } }),
+          'Показувати вікно під час демонстрації екрана'),
+        workAppsSettings(s, save),
         h('label.col', {}, 'Папка з моделями для мітингів',
           h('input', { value: s.models_dir, placeholder: ui.snap.meeting.default_models_dir,
             onchange: (e) => { s.models_dir = e.target.value; save(); } }),
@@ -551,11 +827,13 @@ const views = {
           h(ui.snap.meeting.gate.on ? 'span.dim' : 'span.bad', {}, ui.snap.meeting.gate.on
             ? `Звук іде: ${ui.snap.meeting.gate.note}. У програмі для дзвінків вибери мікрофон «CABLE Output».`
             : ui.snap.meeting.gate.note)),
-        h('div.col', {}, h('label', {}, 'Ключ Claude API (зберігається у сховищі облікових даних Windows)'),
+        claudeLogin(),
+        h('div.col', {}, h('label', {}, 'Або ключ Claude API (зберігається у сховищі облікових даних Windows)'),
           h('div.row', {}, keyInput, h('button', { onclick: act(async () => {
             await call('set_api_key', { key: keyInput.value });
             toast(keyInput.value.trim() ? 'Ключ збережено' : 'Ключ видалено', true);
-          }) }, 'Зберегти')), keyState),
+            loadAuth();
+          }) }, 'Зберегти'))),
         h('div.col', {}, h('label', {}, 'Проєкти'),
           ui.snap.projects.map((p) => h('div.row', {}, h('span.grow.clip', {}, projectLabel(p.id)),
             h('button.ghost', { onclick: act(() => call('archive_project', { id: p.id })) }, 'В архів'))),

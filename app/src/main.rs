@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ant;
+mod apps;
 mod db;
 mod gate;
 mod guard;
@@ -37,6 +39,8 @@ pub struct App {
     pub meeting: meeting::MeetingState,
     gate: gate::Gate,
     data_dir: PathBuf,
+    /// A Claude login waiting for the code from the browser.
+    ant_login: Mutex<Option<ant::Login>>,
 }
 
 impl App {
@@ -66,6 +70,8 @@ struct Settings {
     quick_hotkey: String,
     /// Background opacity of the inactive window, percent.
     opacity: u8,
+    /// Background opacity of the active window, percent.
+    active_opacity: u8,
     /// Folder with the speech models; empty means the default, see `models_dir`.
     models_dir: String,
     pause_hotkey: String,
@@ -73,6 +79,12 @@ struct Settings {
     mic_device: String,
     /// Part of the virtual cable's playback device name.
     cable_device: String,
+    /// Screen sharing shows the window. Off by default: the window stays private.
+    show_in_capture: bool,
+    /// Opened by «Почати роботу», closed by «Завершити роботу».
+    work_apps: Vec<apps::WorkApp>,
+    /// Starts with Windows. Lives in the registry, not the database.
+    autostart: bool,
 }
 
 impl Settings {
@@ -83,10 +95,14 @@ impl Settings {
             // Not the mockup's Ctrl+Shift+V: registered globally it would take "paste as plain text" from every app.
             quick_hotkey: get("quick_hotkey", "Ctrl+Alt+KeyV"),
             opacity: get("opacity", "62").parse().unwrap_or(62),
+            active_opacity: get("active_opacity", "96").parse().unwrap_or(96),
             models_dir: get("models_dir", ""),
             pause_hotkey: get("pause_hotkey", "Ctrl+Alt+KeyP"),
             mic_device: get("mic_device", ""),
             cable_device: get("cable_device", "CABLE Input"),
+            show_in_capture: get("show_in_capture", "0") == "1",
+            work_apps: serde_json::from_str(&get("work_apps", "[]")).unwrap_or_default(),
+            autostart: apps::autostart(),
         }
     }
 
@@ -229,6 +245,46 @@ fn set_started(app: State<App>, id: i64, started: bool) -> Cmd<()> {
     app.db().set_started(id, started, &iso(today())).map_err(err)
 }
 
+/// Apps with a window open now, to add to the work apps. `(async)`: it walks every process.
+#[tauri::command(async)]
+fn open_apps() -> Vec<apps::WorkApp> {
+    apps::open_apps()
+}
+
+/// Opens the work apps that are not running; returns what it says to the user.
+#[tauri::command(async)]
+fn start_work(app: State<App>) -> Cmd<String> {
+    let list = Settings::load(&app.db()).work_apps;
+    if list.is_empty() {
+        return Err("Додай робочі програми в налаштуваннях.".into());
+    }
+    let (opened, errors) = apps::start(&list);
+    if !errors.is_empty() {
+        return Err(format!("Не вдалося відкрити: {}", errors.join("; ")));
+    }
+    Ok(match opened.len() {
+        0 => "Усі робочі програми вже відкриті.".into(),
+        _ => format!("Відкриваю: {}", opened.join(", ")),
+    })
+}
+
+/// Closes the work apps; waits for them, so `(async)`.
+#[tauri::command(async)]
+fn finish_work(app: State<App>) -> Cmd<String> {
+    let list = Settings::load(&app.db()).work_apps;
+    let closed = apps::finish(&list);
+    Ok(match closed.len() {
+        0 => "Робочі програми вже закриті.".into(),
+        _ => format!("Закрито: {}", closed.join(", ")),
+    })
+}
+
+/// `ids`: a day's open tasks in their new order.
+#[tauri::command]
+fn reorder_tasks(app: State<App>, ids: Vec<i64>) -> Cmd<()> {
+    app.db().reorder_tasks(&ids).map_err(err)
+}
+
 #[tauri::command]
 fn delete_task(app: State<App>, id: i64) -> Cmd<()> {
     app.db().delete_task(id).map_err(err)
@@ -311,7 +367,7 @@ fn assign_folder(app: State<App>, path: String, project: Option<i64>) -> Cmd<()>
 #[derive(Serialize)]
 struct Generated {
     report: Report,
-    /// False: no API key, the memos are just task titles and commits.
+    /// False: no API key and no `ant` login, the memos are just task titles and commits.
     by_claude: bool,
 }
 
@@ -322,9 +378,9 @@ fn generate_report(app: State<App>, day: String) -> Cmd<Generated> {
     if report.rows.is_empty() {
         return Err("За цей день немає ні задач, ні роботи в прив'язаних папках".into());
     }
-    let key = api_key();
-    let memos = match &key {
-        Some(key) => llm::draft(key, &report.rows)?,
+    let auth = claude_auth();
+    let memos = match &auth {
+        Some(auth) => llm::draft(auth, &report.rows)?,
         None => llm::draft_offline(&report.rows),
     };
     let db = app.db();
@@ -334,7 +390,7 @@ fn generate_report(app: State<App>, day: String) -> Cmd<Generated> {
             row.memo = memo.clone();
         }
     }
-    Ok(Generated { report, by_claude: key.is_some() })
+    Ok(Generated { report, by_claude: auth.is_some() })
 }
 
 #[tauri::command]
@@ -413,9 +469,42 @@ fn api_key() -> Option<String> {
         .filter(|k| !k.is_empty())
 }
 
+/// A saved API key wins; without one, the `ant auth login` profile.
+fn claude_auth() -> Option<llm::Auth> {
+    api_key().map(llm::Auth::ApiKey).or_else(|| ant::token().map(llm::Auth::Token))
+}
+
+/// "key", "ant", "expired" (ant is there, its login is not) or "none". `(async)`: asking `ant` may start WSL.
+#[tauri::command(async)]
+fn claude_auth_source() -> &'static str {
+    match claude_auth() {
+        Some(llm::Auth::ApiKey(_)) => "key",
+        Some(llm::Auth::Token(_)) => "ant",
+        None if ant::installed() => "expired",
+        None => "none",
+    }
+}
+
+/// Starts `ant auth login` and opens its page in the browser; returns the page's link.
+#[tauri::command(async)]
+fn start_claude_login(app: State<App>) -> Cmd<String> {
+    // A login left waiting is replaced: dropping it stops its process.
+    app.ant_login.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let (login, url) = ant::start()?;
+    *app.ant_login.lock().unwrap_or_else(|e| e.into_inner()) = Some(login);
+    Ok(url)
+}
+
+/// Passes the code from the login page; returns who is now logged in.
+#[tauri::command(async)]
+fn finish_claude_login(app: State<App>, code: String) -> Cmd<String> {
+    let login = app.ant_login.lock().unwrap_or_else(|e| e.into_inner()).take();
+    login.ok_or("Спершу натисни «Увійти».")?.finish(&code)
+}
+
 #[tauri::command]
-fn has_api_key() -> bool {
-    api_key().is_some()
+fn cancel_claude_login(app: State<App>) {
+    app.ant_login.lock().unwrap_or_else(|e| e.into_inner()).take();
 }
 
 #[tauri::command]
@@ -433,7 +522,15 @@ fn set_api_key(key: String) -> Cmd<()> {
 #[tauri::command]
 fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Cmd<()> {
     set_hotkeys(&handle, settings.hotkeys()?)?;
+    if let Some(window) = handle.get_webview_window("main") {
+        window::set_capture_visible(&window, settings.show_in_capture).map_err(err)?;
+    }
     let db = app.db();
+    db.set_setting("show_in_capture", if settings.show_in_capture { "1" } else { "0" }).map_err(err)?;
+    db.set_setting("work_apps", &serde_json::to_string(&settings.work_apps).map_err(err)?).map_err(err)?;
+    if settings.autostart != apps::autostart() {
+        apps::set_autostart(settings.autostart)?;
+    }
     db.set_setting("toggle_hotkey", &settings.toggle_hotkey).map_err(err)?;
     db.set_setting("quick_hotkey", &settings.quick_hotkey).map_err(err)?;
     db.set_setting("models_dir", settings.models_dir.trim()).map_err(err)?;
@@ -447,6 +544,7 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Cmd<
         app.gate.start(cable, mic);
     }
     let db = app.db();
+    db.set_setting("active_opacity", &settings.active_opacity.clamp(20, 100).to_string()).map_err(err)?;
     db.set_setting("opacity", &settings.opacity.clamp(20, 100).to_string()).map_err(err)
 }
 
@@ -556,8 +654,8 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             snapshot, plan_seen, add_project, archive_project, add_task, update_task, move_task, set_done,
-            set_started, delete_task, clipboard_draft, copy_text, report, assign_folder, generate_report, save_memo,
-            save_minutes, has_api_key, set_api_key, save_settings, start_meeting, stop_meeting, audio_devices, deactivate, quit
+            set_started, reorder_tasks, delete_task, open_apps, start_work, finish_work, clipboard_draft, copy_text, report, assign_folder, generate_report, save_memo,
+            save_minutes, claude_auth_source, start_claude_login, finish_claude_login, cancel_claude_login, set_api_key, save_settings, start_meeting, stop_meeting, audio_devices, deactivate, quit
         ])
         .setup(|app| {
             let handle = app.handle();
@@ -573,6 +671,7 @@ fn main() {
                 meeting: Default::default(),
                 gate: Default::default(),
                 data_dir,
+                ant_login: Mutex::new(None),
             });
             // The call's microphone goes through the gate from the start, meeting or not.
             let gate = handle.state::<App>().gate.start(&settings.cable_device, &settings.mic_device);
@@ -583,6 +682,9 @@ fn main() {
                 // Without a hotkey the window could never be activated: open it so the user can pick another one.
                 eprintln!("{e}");
                 window::set_active(handle, true, Some("settings"));
+            } else if std::env::args().any(|a| a == apps::AUTOSTART_FLAG) && !settings.work_apps.is_empty() {
+                // Started with Windows: show the tasks with «Почати роботу» at hand.
+                window::set_active(handle, true, Some("tasks"));
             }
             Ok(())
         })

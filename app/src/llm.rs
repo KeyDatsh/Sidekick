@@ -27,10 +27,16 @@ const MAX_COMMITS: usize = 60;
 /// Project id -> memo.
 pub type Memos = HashMap<i64, String>;
 
-pub fn draft(api_key: &str, rows: &[ReportRow]) -> Result<Memos, String> {
+pub enum Auth {
+    ApiKey(String),
+    /// Short-lived OAuth token from `ant auth login`.
+    Token(String),
+}
+
+pub fn draft(auth: &Auth, rows: &[ReportRow]) -> Result<Memos, String> {
     let user = input(rows).to_string();
     let mut messages = vec![json!({ "role": "user", "content": user })];
-    let reply = call(api_key, &messages)?;
+    let reply = call(auth, &messages)?;
     let mut memos = parse(&reply)?;
     let long: Vec<i64> = memos.iter().filter(|(_, m)| length(m) > MEMO_LIMIT).map(|(id, _)| *id).collect();
     if !long.is_empty() {
@@ -40,7 +46,7 @@ pub fn draft(api_key: &str, rows: &[ReportRow]) -> Result<Memos, String> {
             "These project ids are over 140 characters: {long:?}. Return shorter memos for them."
         ) }));
         // A failed retry is not fatal: the editor shows the counter in red.
-        if let Ok(shorter) = call(api_key, &messages).and_then(|r| parse(&r)) {
+        if let Ok(shorter) = call(auth, &messages).and_then(|r| parse(&r)) {
             memos.extend(shorter.into_iter().filter(|(id, _)| long.contains(id)));
         }
     }
@@ -116,12 +122,15 @@ fn body(messages: &[Value]) -> Value {
     })
 }
 
-fn call(api_key: &str, messages: &[Value]) -> Result<Value, String> {
+fn call(auth: &Auth, messages: &[Value]) -> Result<Value, String> {
     let body = body(messages);
     let mut attempt = 1;
     loop {
-        let sent = ureq::post(URL)
-            .header("x-api-key", api_key)
+        let request = match auth {
+            Auth::ApiKey(key) => ureq::post(URL).header("x-api-key", key),
+            Auth::Token(token) => ureq::post(URL).header("authorization", &format!("Bearer {token}")),
+        };
+        let sent = request
             .header("anthropic-version", "2026-10-21")
             .header("anthropic-beta", "server-side-fallback-2026-07-01")
             .config()
@@ -139,8 +148,8 @@ fn call(api_key: &str, messages: &[Value]) -> Result<Value, String> {
                 let reply: Value = resp.body_mut().read_json().unwrap_or(Value::Null);
                 match status {
                     200 => return Ok(reply),
-                    429 | 500.. => (api_error(status, &reply), wait),
-                    _ => return Err(api_error(status, &reply)),
+                    429 | 500.. => (api_error(auth, status, &reply), wait),
+                    _ => return Err(api_error(auth, status, &reply)),
                 }
             }
             Err(e) => (format!("Немає зв'язку з Claude API: {e}"), None),
@@ -155,9 +164,16 @@ fn call(api_key: &str, messages: &[Value]) -> Result<Value, String> {
     }
 }
 
-fn api_error(status: u16, reply: &Value) -> String {
+fn api_error(auth: &Auth, status: u16, reply: &Value) -> String {
+    match (status, auth) {
+        (401, Auth::ApiKey(_)) => "Claude API не прийняв ключ. Перевір його в налаштуваннях.".into(),
+        (401, Auth::Token(_)) => "Вхід у Claude закінчився. Увійди знову в налаштуваннях.".into(),
+        (status, _) => api_error_status(status, reply),
+    }
+}
+
+fn api_error_status(status: u16, reply: &Value) -> String {
     match status {
-        401 => "Claude API не прийняв ключ. Перевір його в налаштуваннях.".into(),
         429 => "Claude API: забагато запитів або вичерпано ліміт витрат.".into(),
         _ => format!(
             "Claude API: помилка {status}. {}",
@@ -211,6 +227,34 @@ mod tests {
         ] {
             assert!(parse(&reply).is_err());
         }
+    }
+
+    /// Drafts one memo through the `ant auth login` profile, a real billed call:
+    /// `cargo test llm::tests::real_ant -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_ant() {
+        let token = crate::ant::token().expect("no ant login");
+        let row = ReportRow {
+            project_id: 1,
+            label: "Sidekick".into(),
+            minutes: 60,
+            memo: String::new(),
+            tasks: vec![crate::db::Task {
+                id: 1,
+                title: "Налаштування: показ у демонстрації екрана".into(),
+                body: String::new(),
+                project_id: Some(1),
+                day: None,
+                carried_from: None,
+                started: true,
+                done: true,
+            }],
+            work: vec![],
+        };
+        let memos = draft(&Auth::Token(token), &[row]).unwrap();
+        println!("{memos:?}");
+        assert!(!memos[&1].is_empty());
     }
 
     #[test]

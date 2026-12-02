@@ -1,9 +1,10 @@
-//! The overlay window: hidden from screen capture, click-through while inactive.
+//! The overlay window: hidden from screen capture unless the user allows it, click-through while inactive;
+//! while active it can be moved by any empty spot and resized by its edges.
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 
 use tauri::{
-    window::{Color, Effect, EffectsBuilder},
+    window::Color,
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
@@ -11,14 +12,16 @@ use windows::Win32::{
     Foundation::HWND,
     UI::WindowsAndMessaging::{
         GetForegroundWindow, GetWindowDisplayAffinity, SetForegroundWindow, SetWindowDisplayAffinity,
-        WDA_EXCLUDEFROMCAPTURE,
+        WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     },
 };
 
 use crate::App;
 
-/// Share of the screen area the window takes.
+/// Share of the screen area the window takes until the user resizes it.
 const SCREEN_SHARE: f64 = 1.0 / 8.0;
+/// Smallest size the user can resize it to, logical pixels.
+const MIN_SIZE: (f64, f64) = (420.0, 260.0);
 
 #[derive(Default)]
 pub struct WindowState {
@@ -31,16 +34,18 @@ fn hwnd(window: &WebviewWindow) -> tauri::Result<HWND> {
     Ok(HWND(window.hwnd()?.0 as _))
 }
 
-/// Excludes the window from every kind of capture. The window must never be shown without this.
-fn hide_from_capture(window: &WebviewWindow) -> Result<(), Box<dyn std::error::Error>> {
+/// Excludes the window from every kind of capture, or, if the user asked for it in the settings,
+/// lets screen sharing show it. The window must never be shown before this succeeds.
+pub fn set_capture_visible(window: &WebviewWindow, visible: bool) -> Result<(), Box<dyn std::error::Error>> {
     let h = hwnd(window)?;
+    let wanted = if visible { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
     let mut affinity = 0u32;
     unsafe {
-        SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE)?;
+        SetWindowDisplayAffinity(h, wanted)?;
         GetWindowDisplayAffinity(h, &mut affinity)?;
     }
-    if affinity != WDA_EXCLUDEFROMCAPTURE.0 {
-        return Err("Windows did not exclude the window from screen capture".into());
+    if affinity != wanted.0 {
+        return Err("Windows did not change whether screen capture shows the window".into());
     }
     Ok(())
 }
@@ -49,7 +54,10 @@ pub fn create(app: &AppHandle) -> Result<WebviewWindow, Box<dyn std::error::Erro
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("Sidekick")
         .decorations(false)
+        // Resizable only while active, see `set_active`.
         .resizable(false)
+        .maximizable(false)
+        .min_inner_size(MIN_SIZE.0, MIN_SIZE.1)
         .shadow(false)
         .skip_taskbar(true)
         .always_on_top(true)
@@ -58,16 +66,18 @@ pub fn create(app: &AppHandle) -> Result<WebviewWindow, Box<dyn std::error::Erro
         .focusable(false)
         .visible(false)
         .transparent(true)
+        // No Acrylic: Windows draws it as solid grey while the window has no focus, and the
+        // overlay never has it while inactive, so the opacity setting could not show through.
         .background_color(Color(0, 0, 0, 0))
-        .effects(EffectsBuilder::new().effect(Effect::Acrylic).build())
         .build()?;
 
     let monitor = window.primary_monitor()?.ok_or("no monitor")?;
     let (area, scale) = (monitor.size(), SCREEN_SHARE.sqrt());
-    let size = PhysicalSize::new(
+    let default = PhysicalSize::new(
         (area.width as f64 * scale) as u32,
         (area.height as f64 * scale) as u32,
     );
+    let size = saved_size(app, area).unwrap_or(default);
     window.set_size(size)?;
     let corner = PhysicalPosition::new(
         monitor.position().x + area.width as i32 - size.width as i32 - 24,
@@ -75,18 +85,34 @@ pub fn create(app: &AppHandle) -> Result<WebviewWindow, Box<dyn std::error::Erro
     );
     window.set_position(saved_position(app, &window).unwrap_or(corner))?;
 
-    hide_from_capture(&window)?;
+    let visible = app.state::<App>().db().setting("show_in_capture").ok().flatten().as_deref() == Some("1");
+    set_capture_visible(&window, visible)?;
     window.set_ignore_cursor_events(true)?;
     window.show()?;
 
     let handle = app.clone();
     window.on_window_event(move |event| {
-        if let WindowEvent::Moved(p) = event {
-            let app = handle.state::<App>();
-            let _ = app.db().set_setting("position", &format!("{},{}", p.x, p.y));
+        let app = handle.state::<App>();
+        match event {
+            WindowEvent::Moved(p) => {
+                let _ = app.db().set_setting("position", &format!("{},{}", p.x, p.y));
+            }
+            // Only the user resizes it, and only while active.
+            WindowEvent::Resized(s) if app.window.active.load(Relaxed) && s.width > 0 && s.height > 0 => {
+                let _ = app.db().set_setting("size", &format!("{},{}", s.width, s.height));
+            }
+            _ => {}
         }
     });
     Ok(window)
+}
+
+/// The size the user left it at, if it still fits the screen.
+fn saved_size(app: &AppHandle, area: &PhysicalSize<u32>) -> Option<PhysicalSize<u32>> {
+    let text = app.state::<App>().db().setting("size").ok()??;
+    let (w, h) = text.split_once(',')?;
+    let (w, h): (u32, u32) = (w.parse().ok()?, h.parse().ok()?);
+    (w <= area.width && h <= area.height).then_some(PhysicalSize::new(w, h))
 }
 
 /// The saved position, unless that monitor is no longer there.
@@ -116,6 +142,7 @@ pub fn set_active(app: &AppHandle, active: bool, view: Option<&str>) {
     }
     let _ = window.set_ignore_cursor_events(!active);
     let _ = window.set_focusable(active);
+    let _ = window.set_resizable(active);
     if active {
         let _ = window.set_focus();
     } else if was_active {

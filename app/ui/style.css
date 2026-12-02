@@ -1,5 +1,5 @@
 * { box-sizing: border-box; }
-:root { --accent: #60cdff; --on-accent: #002a3a; --muted: #c5c5c5; --dim: #8a8d94; --bad: #ff99a4; --opacity: .62; }
+:root { --accent: #60cdff; --on-accent: #002a3a; --muted: #c5c5c5; --dim: #8a8d94; --bad: #ff99a4; --opacity: .62; --active-opacity: .96; }
 html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
 body { font: 13px 'Segoe UI Variable', 'Segoe UI', sans-serif; color: #fff; }
 button, input, textarea, select { font: inherit; color: inherit; }
@@ -14,11 +14,13 @@ input, textarea, select { width: 100%; padding: 7px 10px; border-radius: 4px; ba
   border: 1px solid rgba(255,255,255,.08); }
 input:focus, textarea:focus { border-bottom-color: var(--accent); outline: 0; }
 textarea { resize: none; line-height: 1.4; }
-select option { background: #2b2b2b; }
+select option, select optgroup { background: #2b2b2b; color: #fff; }
+select optgroup { color: var(--muted); font-style: normal; font-weight: 600; }
+input[type=checkbox] { width: auto; margin: 0; accent-color: var(--accent); }
 
 .panel { height: 100%; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; border-radius: 8px;
   border: 1px solid rgba(255,255,255,.1); background: rgba(32,32,32,var(--opacity)); }
-.active .panel { background: rgba(32,32,32,.96); }
+.active .panel { background: rgba(32,32,32,var(--active-opacity)); }
 .row { display: flex; align-items: center; gap: 8px; }
 .wrap { flex-wrap: wrap; }
 .grow { flex: 1; min-width: 0; }
@@ -41,7 +43,10 @@ label { font-size: 12px; color: var(--muted); }
 .task.done .title { color: var(--dim); text-decoration: line-through; }
 .task .title { flex: 1; min-width: 0; text-align: left; background: none; padding: 2px 0; }
 .task .acts { display: none; gap: 2px; }
-.task:hover .acts, .task:focus-within .acts { display: flex; }
+.active .task.open { cursor: grab; }
+.task.dragging { position: relative; z-index: 2; background: rgba(255,255,255,.1); box-shadow: 0 4px 14px rgba(0,0,0,.4); }
+.reordering, .reordering * { cursor: grabbing !important; user-select: none; }
+.task:hover .acts, .task:focus-within .acts, .task.asking .acts { display: flex; }
 .task .acts button { padding: 2px 6px; font-size: 11px; }
 .check { width: 18px; height: 18px; padding: 0; border-radius: 50%; border: 2px solid var(--dim); background: none; flex: none;
   font-size: 11px; line-height: 1; }

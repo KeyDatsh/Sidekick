@@ -1,0 +1,316 @@
+//! Work apps: opened together by «Почати роботу», closed together by «Завершити роботу»; and starting
+//! Sidekick with Windows.
+
+use std::{
+    collections::HashSet,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde::{Deserialize, Serialize};
+use windows::{
+    core::{BOOL, HSTRING, PWSTR},
+    Win32::{
+        Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, HWND, LPARAM, WPARAM},
+        Storage::Packaging::Appx::GetApplicationUserModelId,
+        System::{
+            Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS},
+            Registry::{RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ},
+            Threading::{
+                OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+            },
+        },
+        UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
+            GWL_EXSTYLE, WM_CLOSE, WS_EX_TOOLWINDOW,
+        },
+    },
+};
+
+/// Passed by Windows when Sidekick starts with it.
+pub const AUTOSTART_FLAG: &str = "--autostart";
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "Sidekick";
+/// How long apps get to close on their own before they are ended.
+const CLOSE_GRACE: Duration = Duration::from_secs(5);
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct WorkApp {
+    pub name: String,
+    /// What to start: an .exe, or for a Store app the .exe it runs as (used to find it running).
+    pub path: String,
+    /// Store apps (the new Teams…) cannot be started from their .exe: they start by this id.
+    #[serde(default)]
+    pub app_id: Option<String>,
+}
+
+impl WorkApp {
+    /// Running copies are found by .exe name: updates move some apps to a new folder.
+    fn exe(&self) -> String {
+        file_name(&self.path)
+    }
+}
+
+fn file_name(path: &str) -> String {
+    Path::new(path).file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+// Starting with Windows
+
+pub fn autostart() -> bool {
+    unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(RUN_KEY), &HSTRING::from(RUN_VALUE), RRF_RT_REG_SZ, None, None, None)
+            == ERROR_SUCCESS
+    }
+}
+
+pub fn set_autostart(on: bool) -> Result<(), String> {
+    let error = unsafe {
+        if on {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let command = format!("\"{}\" {AUTOSTART_FLAG}", exe.display());
+            let data: Vec<u16> = command.encode_utf16().chain([0]).collect();
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                &HSTRING::from(RUN_KEY),
+                &HSTRING::from(RUN_VALUE),
+                REG_SZ.0,
+                Some(data.as_ptr().cast()),
+                (data.len() * 2) as u32,
+            )
+        } else if autostart() {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(RUN_KEY), &HSTRING::from(RUN_VALUE))
+        } else {
+            ERROR_SUCCESS
+        }
+    };
+    if error != ERROR_SUCCESS {
+        return Err(format!("Не вдалося змінити автозапуск: {}", windows::core::Error::from(error.to_hresult()).message()));
+    }
+    Ok(())
+}
+
+// Processes and windows
+
+struct Process {
+    pid: u32,
+    path: String,
+}
+
+struct OwnedHandle(HANDLE);
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn open(pid: u32, access: windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS) -> Option<OwnedHandle> {
+    unsafe { OpenProcess(access, false, pid) }.ok().map(OwnedHandle)
+}
+
+fn image_path(process: &OwnedHandle) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    unsafe { QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }.ok()?;
+    Some(String::from_utf16_lossy(&buf[..len as usize]))
+}
+
+fn app_id(process: &OwnedHandle) -> Option<String> {
+    let mut buf = [0u16; 512];
+    let mut len = buf.len() as u32;
+    let error = unsafe { GetApplicationUserModelId(process.0, &mut len, Some(PWSTR(buf.as_mut_ptr()))) };
+    (error == ERROR_SUCCESS).then(|| String::from_utf16_lossy(&buf[..len.saturating_sub(1) as usize]))
+}
+
+fn processes() -> Vec<Process> {
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else { return vec![] };
+    let snap = OwnedHandle(snap);
+    let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut out = vec![];
+    let mut ok = unsafe { Process32FirstW(snap.0, &mut entry) }.is_ok();
+    while ok {
+        let pid = entry.th32ProcessID;
+        if let Some(path) = open(pid, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|h| image_path(&h)) {
+            out.push(Process { pid, path });
+        }
+        ok = unsafe { Process32NextW(snap.0, &mut entry) }.is_ok();
+    }
+    out
+}
+
+/// Visible top-level windows an app would show in the taskbar, with their process ids.
+fn app_windows() -> Vec<(HWND, u32)> {
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let found = unsafe { &mut *(lparam.0 as *mut Vec<(HWND, u32)>) };
+        let tool = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOOLWINDOW.0 != 0;
+        if unsafe { IsWindowVisible(hwnd) }.as_bool() && !tool && unsafe { GetWindowTextLengthW(hwnd) } > 0 {
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            found.push((hwnd, pid));
+        }
+        BOOL(1)
+    }
+    let mut found: Vec<(HWND, u32)> = vec![];
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut found as *mut _ as isize)) };
+    found
+}
+
+/// Windows' own processes, never offered as work apps.
+const SYSTEM: [&str; 6] =
+    ["explorer.exe", "applicationframehost.exe", "textinputhost.exe", "systemsettings.exe", "shellexperiencehost.exe", "searchhost.exe"];
+
+/// Apps with a window open now, to pick work apps from. Sidekick itself is left out.
+pub fn open_apps() -> Vec<WorkApp> {
+    let own = std::env::current_exe().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let mut seen = HashSet::new();
+    let mut apps = vec![];
+    for (_, pid) in app_windows() {
+        let Some(process) = open(pid, PROCESS_QUERY_LIMITED_INFORMATION) else { continue };
+        let Some(path) = image_path(&process) else { continue };
+        let exe = file_name(&path);
+        if path.to_lowercase() == own || SYSTEM.contains(&exe.as_str()) || !seen.insert(exe) {
+            continue;
+        }
+        apps.push(WorkApp { name: display_name(&path), path: launcher(&path), app_id: app_id(&process) });
+    }
+    apps.sort_by_key(|a| a.name.to_lowercase());
+    apps
+}
+
+/// "chrome.exe" -> "Chrome", "ms-teams.exe" -> "Ms-teams".
+fn display_name(path: &str) -> String {
+    let stem = Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut chars = stem.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+/// Apps that update themselves (Slack, Discord…) run from `<root>\app-<version>\x.exe`, a folder an update
+/// replaces; `<root>\x.exe` is the launcher that stays.
+fn launcher(path: &str) -> String {
+    let p = PathBuf::from(path);
+    let versioned = p.parent().and_then(|d| d.file_name()).is_some_and(|d| d.to_string_lossy().starts_with("app-"));
+    if versioned {
+        if let (Some(root), Some(name)) = (p.parent().and_then(Path::parent), p.file_name()) {
+            if root.join(name).is_file() {
+                return root.join(name).to_string_lossy().into_owned();
+            }
+        }
+    }
+    path.to_owned()
+}
+
+// Start and finish
+
+/// Opens the apps that are not running. Returns the names opened and the errors.
+pub fn start(apps: &[WorkApp]) -> (Vec<String>, Vec<String>) {
+    let running: HashSet<String> = processes().iter().map(|p| file_name(&p.path)).collect();
+    let (mut opened, mut errors) = (vec![], vec![]);
+    for app in apps.iter().filter(|a| !running.contains(&a.exe())) {
+        let started = match &app.app_id {
+            Some(id) => Command::new("explorer.exe").arg(format!(r"shell:AppsFolder\{id}")).creation_flags(CREATE_NO_WINDOW).spawn(),
+            None => {
+                let path = Path::new(&app.path);
+                let mut cmd = Command::new(path);
+                if let Some(dir) = path.parent() {
+                    cmd.current_dir(dir);
+                }
+                // Not tied to Sidekick: the app stays when Sidekick quits.
+                cmd.creation_flags(DETACHED_PROCESS).spawn()
+            }
+        };
+        match started {
+            Ok(_) => opened.push(app.name.clone()),
+            Err(e) => errors.push(format!("{}: {e}", app.name)),
+        }
+    }
+    (opened, errors)
+}
+
+/// Asks the apps' windows to close, then ends what is still running after `CLOSE_GRACE`
+/// (apps that hide in the tray). Returns the names of the apps that were running.
+pub fn finish(apps: &[WorkApp]) -> Vec<String> {
+    let exes: HashSet<String> = apps.iter().map(WorkApp::exe).collect();
+    let ours = |exe: &str| exes.contains(exe);
+    let pids: HashSet<u32> = processes().into_iter().filter(|p| ours(&file_name(&p.path))).map(|p| p.pid).collect();
+    let closed: Vec<String> = apps
+        .iter()
+        .filter(|a| processes().iter().any(|p| pids.contains(&p.pid) && file_name(&p.path) == a.exe()))
+        .map(|a| a.name.clone())
+        .collect();
+    for (hwnd, pid) in app_windows() {
+        if pids.contains(&pid) {
+            let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        }
+    }
+    let started = Instant::now();
+    let left = || -> Vec<u32> { processes().into_iter().filter(|p| pids.contains(&p.pid)).map(|p| p.pid).collect() };
+    while !left().is_empty() && started.elapsed() < CLOSE_GRACE {
+        thread::sleep(Duration::from_millis(300));
+    }
+    for pid in left() {
+        if let Some(process) = open(pid, PROCESS_TERMINATE) {
+            let _ = unsafe { TerminateProcess(process.0, 0) };
+        }
+    }
+    closed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_and_exe_matching() {
+        assert_eq!(display_name(r"C:\Program Files\Google\Chrome\Application\chrome.exe"), "Chrome");
+        let app = WorkApp { name: "Slack".into(), path: r"C:\Users\u\AppData\Local\slack\slack.exe".into(), app_id: None };
+        assert_eq!(app.exe(), "slack.exe");
+        assert_eq!(file_name(r"C:\Users\u\AppData\Local\slack\app-4.41.105\Slack.exe"), "slack.exe");
+    }
+
+    /// Turns starting with Windows on and back to how it was:
+    /// `cargo test apps::tests::real_autostart -- --ignored`.
+    #[test]
+    #[ignore]
+    fn real_autostart() {
+        let before = autostart();
+        set_autostart(true).unwrap();
+        assert!(autostart());
+        set_autostart(false).unwrap();
+        assert!(!autostart());
+        set_autostart(before).unwrap();
+    }
+
+    /// Opens and closes Character Map, a harmless built-in app:
+    /// `cargo test apps::tests::real_start_finish -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_start_finish() {
+        let apps = [WorkApp { name: "Charmap".into(), path: r"C:\Windows\System32\charmap.exe".into(), app_id: None }];
+        let (opened, errors) = start(&apps);
+        assert_eq!((opened.as_slice(), errors.as_slice()), (["Charmap".to_owned()].as_slice(), [].as_slice()));
+        thread::sleep(Duration::from_secs(2));
+        // Already running: not opened twice.
+        assert!(start(&apps).0.is_empty());
+        let started = Instant::now();
+        assert_eq!(finish(&apps), ["Charmap"]);
+        println!("closed in {:?}", started.elapsed());
+        assert!(!processes().iter().any(|p| file_name(&p.path) == "charmap.exe"));
+    }
+
+    /// Lists the apps with windows open now: `cargo test apps::tests::real_open_apps -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_open_apps() {
+        for app in open_apps() {
+            println!("{app:?}");
+        }
+    }
+}

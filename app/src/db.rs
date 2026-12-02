@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     day TEXT,                -- NULL: later, no day yet
     carried_from TEXT,       -- first day it was planned for, once carried over
     started_on TEXT,
-    done_on TEXT
+    done_on TEXT,
+    position INTEGER         -- order within the day; NULL (older rows): the id stands in
 );
 CREATE INDEX IF NOT EXISTS tasks_day ON tasks (day);
 CREATE TABLE IF NOT EXISTS report_rows (
@@ -149,6 +150,10 @@ impl Db {
 
     fn init(c: Connection) -> Res<Db> {
         c.execute_batch(SCHEMA)?;
+        // Databases from before task ordering.
+        if !c.prepare("SELECT 1 FROM pragma_table_info('tasks') WHERE name = 'position'")?.exists([])? {
+            c.execute("ALTER TABLE tasks ADD COLUMN position INTEGER", [])?;
+        }
         Ok(Db(c))
     }
 
@@ -190,7 +195,9 @@ impl Db {
 
     pub fn add_task(&self, title: &str, body: &str, project: Option<i64>, day: Option<&str>) -> Res<i64> {
         self.0.execute(
-            "INSERT INTO tasks (title, body, project_id, day) VALUES (?1, ?2, ?3, ?4)",
+            // Last in the day's list.
+            "INSERT INTO tasks (title, body, project_id, day, position)
+             VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(COALESCE(position, id)), 0) + 1 FROM tasks WHERE day IS ?4))",
             params![title.trim(), body.trim(), project, day],
         )?;
         let id = self.0.last_insert_rowid();
@@ -209,7 +216,10 @@ impl Db {
     /// Moving by hand is a new plan, so the "carried over" note goes away.
     pub fn move_task(&self, id: i64, day: Option<&str>) -> Res<()> {
         self.0.execute(
-            "UPDATE tasks SET day = ?2, carried_from = NULL WHERE id = ?1",
+            // Last in the new day's list.
+            "UPDATE tasks SET day = ?2, carried_from = NULL,
+                 position = (SELECT COALESCE(MAX(COALESCE(position, id)), 0) + 1 FROM tasks WHERE day IS ?2)
+             WHERE id = ?1",
             params![id, day],
         )?;
         Ok(())
@@ -251,10 +261,19 @@ impl Db {
     pub fn tasks(&self, day: Option<&str>) -> Res<Vec<Task>> {
         let mut q = self.0.prepare(
             "SELECT id, title, body, project_id, day, carried_from, started_on IS NOT NULL, done_on IS NOT NULL
-             FROM tasks WHERE day IS ?1 ORDER BY done_on IS NOT NULL, id",
+             FROM tasks WHERE day IS ?1 ORDER BY done_on IS NOT NULL, COALESCE(position, id), id",
         )?;
         let rows = q.query_map([day], task)?.collect();
         rows
+    }
+
+    /// The day's tasks in the order the user dragged them into.
+    pub fn reorder_tasks(&mut self, ids: &[i64]) -> Res<()> {
+        let tx = self.0.transaction()?;
+        for (position, id) in ids.iter().enumerate() {
+            tx.execute("UPDATE tasks SET position = ?2 WHERE id = ?1", params![id, position as i64])?;
+        }
+        tx.commit()
     }
 
     pub fn day_tabs(&self, today: NaiveDate) -> Res<Vec<DayTab>> {
@@ -535,6 +554,35 @@ mod tests {
         db.save_minutes(TUE, 0, -30).unwrap();
         let row = &db.report(TUE, TUE).unwrap()[0];
         assert_eq!((row.minutes, row.memo.as_str()), (0, "m"));
+    }
+
+    #[test]
+    fn databases_without_task_order_get_it() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
+             project_id INTEGER, day TEXT, carried_from TEXT, started_on TEXT, done_on TEXT);
+             INSERT INTO tasks (title, day) VALUES ('old', '2026-11-25');",
+        )
+        .unwrap();
+        let db = Db::init(c).unwrap();
+        db.add_task("new", "", None, Some(WED)).unwrap();
+        let titles: Vec<String> = db.tasks(Some(WED)).unwrap().into_iter().map(|t| t.title).collect();
+        assert_eq!(titles, ["old", "new"]);
+    }
+
+    #[test]
+    fn tasks_keep_the_dragged_order_and_new_ones_go_last() {
+        let mut db = db();
+        let ids: Vec<i64> = ["a", "b", "c"].iter().map(|t| db.add_task(t, "", None, Some(WED)).unwrap()).collect();
+        db.reorder_tasks(&[ids[2], ids[0], ids[1]]).unwrap();
+        db.add_task("d", "", None, Some(WED)).unwrap();
+        let titles = |db: &Db| db.tasks(Some(WED)).unwrap().into_iter().map(|t| t.title).collect::<Vec<_>>();
+        assert_eq!(titles(&db), ["c", "a", "b", "d"]);
+        // Moved to another day, a task goes to the end there.
+        db.move_task(ids[2], Some(TUE)).unwrap();
+        db.move_task(ids[2], Some(WED)).unwrap();
+        assert_eq!(titles(&db), ["a", "b", "d", "c"]);
     }
 
     #[test]
