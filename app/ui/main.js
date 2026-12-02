@@ -29,6 +29,25 @@ function h(spec, props, ...children) {
   return el;
 }
 
+// Line icons, drawn in the text colour. The path data is ours and fixed.
+const ICONS = {
+  gear: [['circle', { cx: 12, cy: 12, r: 3 }], ['path', { d: 'M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.8 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.8-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0-1.2-2.8H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 2.8-1.2V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.8 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.8H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z' }]],
+  mic: [['rect', { x: 9, y: 2, width: 6, height: 12, rx: 3 }], ['path', { d: 'M5 10v2a7 7 0 0 0 14 0v-2M12 19v3' }]],
+  move: [['rect', { x: 3, y: 5, width: 18, height: 16, rx: 2 }], ['path', { d: 'M16 3v4M8 3v4M3 11h18' }], ['path', { d: 'M10 16h6M14 14l2 2-2 2' }]],
+};
+function icon(name, size = 14) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const make = (tag, attrs) => {
+    const el = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    return el;
+  };
+  const svg = make('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' });
+  svg.append(...ICONS[name].map(([tag, attrs]) => make(tag, attrs)));
+  return svg;
+}
+
 let toastTimer;
 function toast(text, info) {
   const el = document.getElementById('toast');
@@ -133,10 +152,12 @@ function draw() {
   document.documentElement.style.setProperty('--opacity', ui.snap.settings.opacity / 100);
   document.documentElement.style.setProperty('--active-opacity', ui.snap.settings.active_opacity / 100);
   const view = ui.active ? views[ui.view] : inactive;
-  root.replaceChildren(...view().filter(Boolean));
+  root.replaceChildren(...view().filter(Boolean), ...[moveMenu()].filter(Boolean));
+  const opened = root.querySelector('.menu button');
+  if (opened && !root.querySelector('.menu').contains(document.activeElement)) opened.focus();
   for (const el of root.querySelectorAll('.subs')) el.scrollTop = el.scrollHeight;
   const focus = root.querySelector('[data-focus]');
-  if (ui.active && focus) focus.focus();
+  if (ui.active && focus && !ui.moveMenu) focus.focus();
 }
 
 function go(view) {
@@ -144,12 +165,13 @@ function go(view) {
   ui.auth = undefined; // checked again on the next visit to the settings
   ui.openApps = null;
   ui.editing = null;
+  ui.moveMenu = null;
   refresh().catch(console.error);
 }
 
 // While active the window moves when dragged by any empty spot. Not by controls, anything clickable,
 // text worth selecting, or a scrollbar. Its edges resize it (Windows does that).
-const NOT_DRAGGABLE = 'button, input, textarea, select, option, a, label, [contenteditable], .subs, .task';
+const NOT_DRAGGABLE = 'button, input, textarea, select, option, a, label, [contenteditable], .subs, .task, .menu';
 function draggable(target, e) {
   if (target.closest(NOT_DRAGGABLE)) return false;
   for (let el = target; el && el !== root.parentElement; el = el.parentElement) {
@@ -209,12 +231,15 @@ function drag(el) {
 
 function header() {
   const tab = (view, text) => h(`button.ghost${ui.view === view ? '.on' : ''}`, { onclick: () => go(view) }, text);
-  return drag(
-    h('div.row.tabs', {}, tab('tasks', 'Задачі'), tab('report', 'Звіт'), tab('plan', 'План дня'),
-      tab('meeting', meeting.status.running ? '● Мітинг' : 'Мітинг'), drag(h('span.grow')),
-      h('button.ghost', { onclick: () => go('settings'), ariaLabel: 'Налаштування', title: 'Налаштування' }, '⚙'),
-      h('button.ghost', { onclick: () => invoke('deactivate'), title: 'Сховати (Esc)' }, 'Esc')),
-  );
+  const running = meeting.status.running;
+  return h('div.row.tabs', {}, tab('tasks', 'Задачі'), tab('report', 'Звіт'), h('span.grow'),
+    h(`button.meet${ui.view === 'meeting' ? '.on' : ''}${running ? '.live' : ''}`,
+      { onclick: () => go('meeting'), title: running ? 'Мітинг іде' : 'Субтитри й пауза для дзвінка' },
+      icon('mic'), running ? 'Мітинг іде' : 'Мітинг'),
+    h('span.divider'),
+    h(`button.ghost.icon${ui.view === 'settings' ? '.on' : ''}`,
+      { onclick: () => go('settings'), ariaLabel: 'Налаштування', title: 'Налаштування' }, icon('gear', 15)),
+    h('button.ghost', { onclick: () => invoke('deactivate'), title: 'Сховати (Esc)' }, 'Esc'));
 }
 
 // Subtitle lines, newest at the bottom; the unfinished phrase in grey.
@@ -288,17 +313,15 @@ function taskRow(t) {
       : () => askDelete(t.id),
   }, sure ? 'Точно видалити?' : '✕');
   const start = act(() => call('set_started', { id: t.id, started: !t.started }));
-  // «на завтра»: the working day after the task's own day, so the task moves one day on.
-  const next = t.day && nextWorkday(t.day);
-  const days = ui.snap.tabs.map((tab) => tab.day).filter((d) => d !== t.day && d !== next);
-  const move = h('select', {
-    title: 'Перенести',
-    style: 'width:auto;padding:1px 4px;font-size:11px',
-    onchange: act((e) => call('move_task', { id: t.id, day: e.target.value || null })),
-  }, h('option', { disabled: true, selected: true }, 'на…'),
-  next && h('option', { value: next }, `на завтра · ${dayShort(next)}`),
-  days.map((d) => h('option', { value: d ?? '' }, d ? dayName(d) : 'Пізніше')));
-  return h(`div.task${t.done ? '.done' : '.open'}${sure ? '.asking' : ''}`, { 'data-id': t.id },
+  const moving = ui.moveMenu?.id === t.id;
+  const move = h(`button.move${moving ? '.on' : ''}`, {
+    title: 'Перенести на інший день',
+    ariaLabel: 'Перенести на інший день',
+    ariaHasPopup: 'menu',
+    ariaExpanded: String(moving),
+    onclick: (e) => openMoveMenu(t, e.currentTarget),
+  }, icon('move'));
+  return h(`div.task${t.done ? '.done' : '.open'}${sure ? '.asking' : ''}${moving ? '.moving' : ''}`, { 'data-id': t.id },
     h(`button.check${t.done ? '.done' : t.started ? '.started' : ''}`, {
       title: t.done ? 'Відкрити знову' : 'Готово',
       onclick: act(() => call('set_done', { id: t.id, done: !t.done })),
@@ -311,6 +334,50 @@ function taskRow(t) {
       !t.done && move, remove),
     projectLabel(t.project_id) && h('span.chip', {}, projectLabel(t.project_id)));
 }
+
+// The menu of days a task moves to. It is drawn over everything, by the button that opened it;
+// `ui.moveMenu` keeps it open across redraws.
+function openMoveMenu(t, button) {
+  if (ui.moveMenu?.id === t.id) {
+    ui.moveMenu = null;
+    return draw();
+  }
+  const r = button.getBoundingClientRect();
+  ui.moveMenu = { id: t.id, task: t, right: window.innerWidth - r.right, top: r.bottom + 4, bottom: window.innerHeight - r.top + 4 };
+  draw();
+}
+
+function closeMoveMenu() {
+  if (!ui.moveMenu) return false;
+  ui.moveMenu = null;
+  draw();
+  return true;
+}
+
+function moveMenu() {
+  const m = ui.moveMenu;
+  if (!m || !ui.active) return null;
+  const t = m.task;
+  // «на завтра»: the working day after the task's own day, so the task moves one day on.
+  const next = t.day && nextWorkday(t.day);
+  const days = ui.snap.tabs.map((tab) => tab.day).filter((d) => d !== t.day && d !== next);
+  const item = (text, day) => h('button', {
+    role: 'menuitem',
+    onclick: () => { ui.moveMenu = null; act(() => call('move_task', { id: t.id, day }))(); },
+  }, text);
+  const items = [next && item(`на завтра · ${dayShort(next)}`, next), ...days.map((d) => item(d ? dayName(d) : 'Пізніше', d))]
+    .filter(Boolean);
+  const menu = h('div.menu', { role: 'menu', ariaLabel: 'Перенести на' }, h('span.dim', {}, 'Перенести на'), items);
+  menu.style.right = `${m.right}px`;
+  // Downwards, unless the window ends too soon.
+  if (window.innerHeight - m.top < 34 + items.length * 30) menu.style.bottom = `${m.bottom}px`;
+  else menu.style.top = `${m.top}px`;
+  return menu;
+}
+
+document.addEventListener('mousedown', (e) => {
+  if (ui.moveMenu && !e.target.closest('.menu, button.move')) closeMoveMenu();
+}, true);
 
 // Client and project picker shared by the quick task and the editor. `form.project` is the result.
 // A client may have several projects; a project with an empty name stands for the client as a whole.
@@ -448,7 +515,7 @@ function claudeLogin() {
   if (login?.url) {
     const code = h('input', { placeholder: 'Код зі сторінки входу', autocomplete: 'off', 'data-focus': '',
       onkeydown: (e) => e.key === 'Enter' && finishLogin(code.value) });
-    return h('div.col', {}, h('label', {}, 'Claude'),
+    return h('div.col', {},
       h('span.dim', {}, 'Сторінка входу відкрилася в браузері. Увійди, і вона покаже код: встав його сюди.'),
       h('div.row', {}, code,
         h('button', { onclick: () => finishLogin(code.value), disabled: !!login.busy }, login.busy ? 'Перевіряю…' : 'Готово'),
@@ -465,7 +532,7 @@ function claudeLogin() {
   }[ui.auth] ?? 'Перевіряю…';
   const button = ['ant', 'expired'].includes(ui.auth) && h('button', { onclick: startLogin, disabled: !!login?.busy },
     login?.busy ? 'Відкриваю…' : ui.auth === 'ant' ? 'Увійти знову' : 'Увійти');
-  return h('div.col', {}, h('label', {}, 'Claude'), h('div.row', {}, h(ui.auth === 'expired' ? 'span.bad.grow' : 'span.muted.grow', {}, text), button));
+  return h('div.col', {}, h('div.row', {}, h(ui.auth === 'expired' ? 'span.bad.grow' : 'span.muted.grow', {}, text), button));
 }
 
 // «Почати роботу» opens the work apps, «Завершити роботу» closes them. `ui.work`: what is under way.
@@ -490,8 +557,7 @@ function workButtons() {
     h('button.primary', { onclick: () => work('start_work', 'Відкриваю…'), disabled: !!ui.work, title: apps.map((a) => a.name).join(', ') },
       ui.work === 'Відкриваю…' ? 'Відкриваю…' : '▶ Почати роботу'),
     h('button', { onclick: () => work('finish_work', 'Закриваю…'), disabled: !!ui.work, title: `Закрити: ${apps.map((a) => a.name).join(', ')}` },
-      ui.work === 'Закриваю…' ? 'Закриваю…' : '■ Завершити роботу'),
-    h('span.dim.grow.clip', {}, apps.map((a) => a.name).join(', ')));
+      ui.work === 'Закриваю…' ? 'Закриваю…' : '■ Завершити роботу'));
 }
 
 const inactiveSizeLabel = (pct) => `Розмір неактивного вікна: ${pct}% від активного`;
@@ -516,7 +582,6 @@ function workAppsSettings(s, save) {
   return h('div.col', {},
     h('label.row', {}, h('input', { type: 'checkbox', checked: s.autostart,
       onchange: (e) => { s.autostart = e.target.checked; save(); } }), 'Запускати Sidekick разом з Windows'),
-    h('label', {}, 'Робочі програми: «Почати роботу» відкриває їх, «Завершити роботу» закриває'),
     h('div.row.wrap', {},
       s.work_apps.map((a) => h('span.chip', { title: a.app_id || a.path }, a.name, ' ',
         h('button.ghost', { style: 'padding:0 4px', title: 'Прибрати', onclick: () => {
@@ -536,13 +601,25 @@ function workAppsSettings(s, save) {
     h('span.dim', {}, 'Закриття спершу просить програми закритися самим, а через 5 секунд закриває ті, що лишилися (наприклад, сховані в трей).'));
 }
 
-// The project for tasks typed into the list: the user's last pick, at first the most recent project.
-// undefined: not picked yet; null: no client.
+// The project for tasks typed into the list: the user's last pick, at first none (no client).
 function newProject() {
-  if (ui.newProject !== undefined && (ui.newProject === null || ui.snap.projects.some((p) => p.id === ui.newProject))) {
-    return ui.newProject;
-  }
-  return ui.snap.projects[0]?.id ?? null;
+  return ui.snap.projects.some((p) => p.id === ui.newProject) ? ui.newProject : null;
+}
+
+// Until «Почати день», today's list opens with what the day holds: tasks, and how many came over.
+function planBanner() {
+  if (!ui.snap.plan_due || ui.day !== ui.snap.today) return null;
+  const open = ui.snap.today_tasks.filter((t) => !t.done);
+  const carried = open.filter((t) => t.carried_from);
+  const yesterday = addDays(ui.snap.today, -1);
+  const from = carried.every((t) => t.carried_from === yesterday) ? 'з учора' : 'з минулих днів';
+  const text = open.length
+    ? `${plural(open.length, 'задача', 'задачі', 'задач')}${carried.length ? `, ${carried.length} перенесено ${from}` : ''}. ` +
+      'Зайве перенеси на інший день через меню задачі.'
+    : 'На сьогодні задач немає.';
+  return h('div.plan', {},
+    h('div.col.grow', { style: 'gap:2px' }, h('b', {}, 'План на сьогодні'), h('span.muted', {}, text)),
+    h('button.primary', { onclick: act(() => call('plan_seen')) }, 'Почати день'));
 }
 
 const views = {
@@ -568,12 +645,13 @@ const views = {
       title: 'Замовник і проєкт нової задачі',
       style: 'width:auto;max-width:45%',
       onchange: (e) => (ui.newProject = e.target.value ? Number(e.target.value) : null),
-    }, h('option', { value: '', selected: newProject() === null }, 'Без замовника'),
+    }, h('option', { value: '', selected: newProject() === null }, 'Без клієнта'),
     [...byClient].map(([client, projects]) => h('optgroup', { label: client },
       projects.map((p) => h('option', { value: p.id, selected: newProject() === p.id }, p.name ? `${client} · ${p.name}` : client)))));
     return [
       header(),
       h('div.days', {}, tabs),
+      planBanner(),
       workButtons(),
       h('div.scroll', {}, ui.snap.tasks.map(taskRow), !ui.snap.tasks.length && h('span.muted', {}, 'Тут поки нічого немає.')),
       h('div.row', {}, h('div.grow', {}, input), where),
@@ -613,7 +691,7 @@ const views = {
   // Shown on launch: open the work apps and go on, just go on, or quit.
   start() {
     const apps = ui.snap.settings.work_apps;
-    const next = () => go(ui.snap.plan_due ? 'plan' : 'tasks');
+    const next = () => { ui.day = ui.snap.today; go('tasks'); };
     const hour = new Date().getHours();
     const startWork = async () => {
       if (!apps.length) {
@@ -625,6 +703,7 @@ const views = {
     };
     return [
       h('div.start', {},
+        h('img.logo', { src: 'icon.png', alt: '' }),
         h('h1', {}, hour < 12 ? 'Доброго ранку' : hour < 18 ? 'Добрий день' : 'Добрий вечір'),
         h('span.muted', {}, dayLong(ui.snap.today)),
         h('button.primary.big', { onclick: startWork, disabled: !!ui.work, 'data-focus': '' },
@@ -632,19 +711,6 @@ const views = {
         h('span.dim', {}, apps.length ? `Відкриє: ${apps.map((a) => a.name).join(', ')}` : 'Робочі програми додаються в налаштуваннях.'),
         h('button.big', { onclick: next, disabled: !!ui.work }, 'Продовжити'),
         h('button.ghost.big', { onclick: () => invoke('quit') }, 'Закрити Sidekick')),
-    ];
-  },
-
-  plan() {
-    const tasks = ui.snap.today_tasks.filter((t) => !t.done);
-    const old = tasks.filter((t) => t.carried_from).length;
-    return [
-      header(),
-      h('div.row', {}, h('h1.grow', {}, `План: ${dayLong(ui.snap.today)}`),
-        h('span.muted', {}, `Задач: ${tasks.length}${old ? `, з них перенесено: ${old}` : ''}`)),
-      h('div.scroll', {}, tasks.map(taskRow), !tasks.length && h('span.muted', {}, 'На сьогодні задач немає.')),
-      h('div.row', {}, h('span.muted.grow', {}, 'Зайве перенеси на інший день: наведи на задачу й обери «на…».'),
-        h('button.primary', { 'data-focus': '', onclick: act(async () => { await call('plan_seen'); ui.view = 'tasks'; }) }, 'Почати день')),
     ];
   },
 
@@ -834,49 +900,54 @@ const views = {
       });
       return input;
     };
+    const section = (title, note, ...body) => h('section.group', {}, h('h2', {}, title), note && h('span.dim.note', {}, note), ...body);
     return [
       header(),
-      h('div.scroll', { style: 'gap:10px' },
-        h('div.row', {}, h('label.col.grow', {}, 'Активувати вікно', hotkey('toggle_hotkey')),
-          h('label.col.grow', {}, 'Задача з буфера', hotkey('quick_hotkey'))),
-        h('div.row', {}, h('label.col.grow', {}, 'Непрозорість неактивного вікна', slider('opacity', '--opacity')),
-          h('label.col.grow', {}, 'Непрозорість активного вікна', slider('active_opacity', '--active-opacity'))),
-        h('label.col', {}, inactiveSizeLabel(s.inactive_scale), h('input', {
-          type: 'range', min: 30, max: 100, step: 5, value: s.inactive_scale,
-          oninput: (e) => (e.target.parentElement.firstChild.textContent = inactiveSizeLabel(Number(e.target.value))),
-          onchange: (e) => { s.inactive_scale = Number(e.target.value); save(); },
-        }), h('span.dim', {}, 'Розмір активного вікна змінюється перетягуванням його країв.')),
-        h('label.row', {}, h('input', { type: 'checkbox', checked: s.show_in_capture,
-          onchange: (e) => { s.show_in_capture = e.target.checked; save(); } }),
-          'Показувати вікно під час демонстрації екрана'),
-        workAppsSettings(s, save),
-        h('label.col', {}, 'Папка з моделями для мітингів',
-          h('input', { value: s.models_dir, placeholder: ui.snap.meeting.default_models_dir,
-            onchange: (e) => { s.models_dir = e.target.value; save(); } }),
-          h('span.dim', {}, 'Потрібні ggml-large-v3-turbo.bin, ggml-silero-v6.2.0.bin і папки opus-mt-tc-big-en-zle, opus-mt-tc-big-zle-en.')),
-        h('div.col', {}, h('label', {}, 'Режим паузи'),
-          h('div.row', {}, h('label.col.grow', {}, 'Тримати, щоб дзвінок не чув', hotkey('pause_hotkey')),
-            h('label.col.grow', {}, 'Мікрофон', devices.mic), h('label.col.grow', {}, 'Віртуальний кабель', devices.cable)),
+      h('div.scroll', { style: 'gap:12px' },
+        section('Гарячі клавіші', 'Натисни на поле й набери нову комбінацію.',
+          h('div.row', {}, h('label.col.grow', {}, 'Активувати вікно', hotkey('toggle_hotkey')),
+            h('label.col.grow', {}, 'Задача з буфера', hotkey('quick_hotkey')),
+            h('label.col.grow', {}, 'Пауза на мітингу (тримати)', hotkey('pause_hotkey')))),
+        section('Вікно', null,
+          h('div.row', {}, h('label.col.grow', {}, 'Непрозорість неактивного вікна', slider('opacity', '--opacity')),
+            h('label.col.grow', {}, 'Непрозорість активного вікна', slider('active_opacity', '--active-opacity'))),
+          h('label.col', {}, inactiveSizeLabel(s.inactive_scale), h('input', {
+            type: 'range', min: 30, max: 100, step: 5, value: s.inactive_scale,
+            oninput: (e) => (e.target.parentElement.firstChild.textContent = inactiveSizeLabel(Number(e.target.value))),
+            onchange: (e) => { s.inactive_scale = Number(e.target.value); save(); },
+          }), h('span.dim', {}, 'Розмір активного вікна змінюється перетягуванням його країв.')),
+          h('label.row', {}, h('input', { type: 'checkbox', checked: s.show_in_capture,
+            onchange: (e) => { s.show_in_capture = e.target.checked; save(); } }),
+            'Показувати вікно під час демонстрації екрана')),
+        section('Запуск і робочі програми', '«Почати роботу» відкриває ці програми, «Завершити роботу» закриває.',
+          workAppsSettings(s, save)),
+        section('Мітинги', 'Субтитри EN → UA і режим паузи UA → EN.',
+          h('label.col', {}, 'Папка з моделями',
+            h('input', { value: s.models_dir, placeholder: ui.snap.meeting.default_models_dir,
+              onchange: (e) => { s.models_dir = e.target.value; save(); } }),
+            h('span.dim', {}, 'Потрібні ggml-large-v3-turbo.bin, ggml-silero-v6.2.0.bin і папки opus-mt-tc-big-en-zle, opus-mt-tc-big-zle-en.')),
+          h('div.row', {}, h('label.col.grow', {}, 'Мікрофон', devices.mic), h('label.col.grow', {}, 'Віртуальний кабель', devices.cable)),
           h(ui.snap.meeting.gate.on ? 'span.dim' : 'span.bad', {}, ui.snap.meeting.gate.on
             ? `Звук іде: ${ui.snap.meeting.gate.note}. У програмі для дзвінків вибери мікрофон «CABLE Output».`
             : ui.snap.meeting.gate.note)),
-        claudeLogin(),
-        h('div.col', {}, h('label', {}, 'Або ключ Claude API (зберігається у сховищі облікових даних Windows)'),
-          h('div.row', {}, keyInput, h('button', { onclick: act(async () => {
-            await call('set_api_key', { key: keyInput.value });
-            toast(keyInput.value.trim() ? 'Ключ збережено' : 'Ключ видалено', true);
-            loadAuth();
-          }) }, 'Зберегти'))),
-        h('div.col', {}, h('label', {}, 'Проєкти'),
-          ui.snap.projects.map((p) => h('div.row', {}, h('span.grow.clip', {}, projectLabel(p.id)),
-            h('button.ghost', { onclick: act(() => call('archive_project', { id: p.id })) }, 'В архів'))),
-          !ui.snap.projects.length && h('span.muted', {}, 'Проєкти додаються під час створення задачі.'))),
+        section('Claude', 'Складає записи денного звіту.',
+          claudeLogin(),
+          h('div.col', {}, h('label', {}, 'Або ключ Claude API (зберігається у сховищі облікових даних Windows)'),
+            h('div.row', {}, keyInput, h('button', { onclick: act(async () => {
+              await call('set_api_key', { key: keyInput.value });
+              toast(keyInput.value.trim() ? 'Ключ збережено' : 'Ключ видалено', true);
+              loadAuth();
+            }) }, 'Зберегти')))),
+        section('Проєкти', 'Нові додаються під час створення задачі.',
+          h('div.col', { style: 'gap:2px' }, ui.snap.projects.map((p) => h('div.row', {}, h('span.grow.clip', {}, projectLabel(p.id)),
+            h('button.ghost', { onclick: act(() => call('archive_project', { id: p.id })) }, 'В архів')))))),
       h('div.row', {}, h('span.grow'), h('button.ghost', { onclick: () => invoke('quit') }, 'Вийти з Sidekick')),
     ];
   },
 };
 
 function escape() {
+  if (closeMoveMenu()) return;
   if (ui.view === 'start') ui.view = 'tasks'; // the start screen is only for the launch
   if (['quick', 'edit', 'settings'].includes(ui.view)) {
     const wasQuick = ui.view === 'quick';
@@ -943,7 +1014,7 @@ listen('active', async ({ payload }) => {
   if (payload.view) ui.view = payload.view;
   else if (payload.active && !ui.editing && ui.view !== 'quick') {
     ui.reportDay = null;
-    if (ui.snap && ui.snap.plan_due) ui.view = 'plan';
+    if (ui.snap && ui.snap.plan_due) { ui.view = 'tasks'; ui.day = ui.snap.today; }
   }
   refresh().catch(console.error);
 });
