@@ -119,7 +119,8 @@ async function refresh() {
     ui.day = snap.today;
     if (firstLoad && snap.active) {
       ui.active = true;
-      if (!snap.hotkeys_ok) ui.view = 'settings';
+      // Active at the first load means a fresh launch: the start screen, unless a hotkey needs fixing.
+      ui.view = snap.hotkeys_ok ? 'start' : 'settings';
     }
     return refresh();
   }
@@ -493,6 +494,8 @@ function workButtons() {
     h('span.dim.grow.clip', {}, apps.map((a) => a.name).join(', ')));
 }
 
+const inactiveSizeLabel = (pct) => `Розмір неактивного вікна: ${pct}% від активного`;
+
 // Settings: start with Windows, and the work apps. `ui.openApps`: apps with a window open, to pick from.
 function workAppsSettings(s, save) {
   const has = (app) => s.work_apps.some((a) => a.path.toLowerCase() === app.path.toLowerCase());
@@ -605,6 +608,31 @@ const views = {
       await call('update_task', { id: t.id, title: f.title, body: f.body, project: f.project });
       go('tasks');
     }, remove);
+  },
+
+  // Shown on launch: open the work apps and go on, just go on, or quit.
+  start() {
+    const apps = ui.snap.settings.work_apps;
+    const next = () => go(ui.snap.plan_due ? 'plan' : 'tasks');
+    const hour = new Date().getHours();
+    const startWork = async () => {
+      if (!apps.length) {
+        toast('Спершу додай робочі програми', true);
+        return go('settings');
+      }
+      await work('start_work', 'Відкриваю…');
+      next();
+    };
+    return [
+      h('div.start', {},
+        h('h1', {}, hour < 12 ? 'Доброго ранку' : hour < 18 ? 'Добрий день' : 'Добрий вечір'),
+        h('span.muted', {}, dayLong(ui.snap.today)),
+        h('button.primary.big', { onclick: startWork, disabled: !!ui.work, 'data-focus': '' },
+          ui.work ? 'Відкриваю…' : '▶ Почати роботу'),
+        h('span.dim', {}, apps.length ? `Відкриє: ${apps.map((a) => a.name).join(', ')}` : 'Робочі програми додаються в налаштуваннях.'),
+        h('button.big', { onclick: next, disabled: !!ui.work }, 'Продовжити'),
+        h('button.ghost.big', { onclick: () => invoke('quit') }, 'Закрити Sidekick')),
+    ];
   },
 
   plan() {
@@ -813,6 +841,11 @@ const views = {
           h('label.col.grow', {}, 'Задача з буфера', hotkey('quick_hotkey'))),
         h('div.row', {}, h('label.col.grow', {}, 'Непрозорість неактивного вікна', slider('opacity', '--opacity')),
           h('label.col.grow', {}, 'Непрозорість активного вікна', slider('active_opacity', '--active-opacity'))),
+        h('label.col', {}, inactiveSizeLabel(s.inactive_scale), h('input', {
+          type: 'range', min: 30, max: 100, step: 5, value: s.inactive_scale,
+          oninput: (e) => (e.target.parentElement.firstChild.textContent = inactiveSizeLabel(Number(e.target.value))),
+          onchange: (e) => { s.inactive_scale = Number(e.target.value); save(); },
+        }), h('span.dim', {}, 'Розмір активного вікна змінюється перетягуванням його країв.')),
         h('label.row', {}, h('input', { type: 'checkbox', checked: s.show_in_capture,
           onchange: (e) => { s.show_in_capture = e.target.checked; save(); } }),
           'Показувати вікно під час демонстрації екрана'),
@@ -844,6 +877,7 @@ const views = {
 };
 
 function escape() {
+  if (ui.view === 'start') ui.view = 'tasks'; // the start screen is only for the launch
   if (['quick', 'edit', 'settings'].includes(ui.view)) {
     const wasQuick = ui.view === 'quick';
     ui.draft = null;

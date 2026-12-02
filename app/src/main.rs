@@ -72,6 +72,8 @@ struct Settings {
     opacity: u8,
     /// Background opacity of the active window, percent.
     active_opacity: u8,
+    /// Size of the inactive window, percent of the active one (which is set by dragging its edges).
+    inactive_scale: u8,
     /// Folder with the speech models; empty means the default, see `models_dir`.
     models_dir: String,
     pause_hotkey: String,
@@ -96,6 +98,7 @@ impl Settings {
             quick_hotkey: get("quick_hotkey", "Ctrl+Alt+KeyV"),
             opacity: get("opacity", "62").parse().unwrap_or(62),
             active_opacity: get("active_opacity", "96").parse().unwrap_or(96),
+            inactive_scale: get("inactive_scale", "100").parse().unwrap_or(100),
             models_dir: get("models_dir", ""),
             pause_hotkey: get("pause_hotkey", "Ctrl+Alt+KeyP"),
             mic_device: get("mic_device", ""),
@@ -545,6 +548,7 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Cmd<
     }
     let db = app.db();
     db.set_setting("active_opacity", &settings.active_opacity.clamp(20, 100).to_string()).map_err(err)?;
+    db.set_setting("inactive_scale", &settings.inactive_scale.clamp(30, 100).to_string()).map_err(err)?;
     db.set_setting("opacity", &settings.opacity.clamp(20, 100).to_string()).map_err(err)
 }
 
@@ -682,9 +686,9 @@ fn main() {
                 // Without a hotkey the window could never be activated: open it so the user can pick another one.
                 eprintln!("{e}");
                 window::set_active(handle, true, Some("settings"));
-            } else if std::env::args().any(|a| a == apps::AUTOSTART_FLAG) && !settings.work_apps.is_empty() {
-                // Started with Windows: show the tasks with «Почати роботу» at hand.
-                window::set_active(handle, true, Some("tasks"));
+            } else if !std::env::args().any(|a| a == guard::RESTART_FLAG) {
+                // Opens on the start screen. Not after a crash: that may be mid-call.
+                window::set_active(handle, true, Some("start"));
             }
             Ok(())
         })

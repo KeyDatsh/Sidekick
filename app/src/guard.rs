@@ -11,6 +11,8 @@ use std::{
 
 /// Passed by the guard to the process that runs the app.
 pub const APP_FLAG: &str = "--app";
+/// Added on restarts after a crash: the app then starts inactive, not taking the keyboard mid-call.
+pub const RESTART_FLAG: &str = "--restarted";
 /// More crashes than this within `WINDOW` and the guard gives up: something is broken for good.
 const MAX_RESTARTS: usize = 3;
 const WINDOW: Duration = Duration::from_secs(10 * 60);
@@ -21,7 +23,8 @@ pub fn run() -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let mut crashes: Vec<Instant> = vec![];
     loop {
-        let status = match Command::new(&exe).arg(APP_FLAG).args(std::env::args_os().skip(1)).status() {
+        let restart = (!crashes.is_empty()).then_some(RESTART_FLAG);
+        let status = match Command::new(&exe).arg(APP_FLAG).args(restart).args(std::env::args_os().skip(1)).status() {
             Ok(status) => status,
             Err(_) if crashes.is_empty() => return false,
             Err(e) => {
