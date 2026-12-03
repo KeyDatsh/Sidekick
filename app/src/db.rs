@@ -40,11 +40,12 @@ CREATE TABLE IF NOT EXISTS report_rows (
     PRIMARY KEY (day, project_id)
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS ticket_memos (
+DROP TABLE IF EXISTS ticket_memos;
+CREATE TABLE IF NOT EXISTS task_memos (
     day TEXT NOT NULL,
-    ticket TEXT NOT NULL,          -- tracker key, such as ITEWEB-127
-    memo TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (day, ticket)
+    task_id INTEGER NOT NULL,
+    memo TEXT NOT NULL DEFAULT '',     -- what was done on the task that day, for the client
+    PRIMARY KEY (day, task_id)
 );
 CREATE TABLE IF NOT EXISTS meetings (
     id INTEGER PRIMARY KEY,
@@ -114,8 +115,6 @@ pub struct Line {
 pub struct ReportRow {
     pub project_id: i64,
     pub label: String,
-    pub minutes: i64,
-    pub memo: String,
     pub tasks: Vec<Task>,
     /// Claude Code requests and commits in the project's folders.
     pub work: Vec<crate::work::Folder>,
@@ -313,7 +312,7 @@ impl Db {
         for t in tasks {
             let project_id = t.project_id.unwrap_or(0);
             if rows.last().map(|r| r.project_id) != Some(project_id) {
-                rows.push(self.report_row(day, project_id)?);
+                rows.push(self.report_row(project_id)?);
             }
             rows.last_mut().unwrap().tasks.push(t);
         }
@@ -342,55 +341,28 @@ impl Db {
         Ok(())
     }
 
-    /// The report row of a project, without its tasks.
-    pub fn report_row(&self, day: &str, project_id: i64) -> Res<ReportRow> {
+    /// The report row of a project, without its tasks or work.
+    pub fn report_row(&self, project_id: i64) -> Res<ReportRow> {
         let label = self
             .0
             .query_row("SELECT id, client, name FROM projects WHERE id = ?1", [project_id], project)
             .optional()?
             .map_or("Без проєкту".to_owned(), |p| p.label());
-        let (minutes, memo) = self
-            .0
-            .query_row(
-                "SELECT minutes, memo FROM report_rows WHERE day = ?1 AND project_id = ?2",
-                params![day, project_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?
-            .unwrap_or_default();
-        Ok(ReportRow { project_id, label, minutes, memo, tasks: vec![], work: vec![] })
+        Ok(ReportRow { project_id, label, tasks: vec![], work: vec![] })
     }
 
-    pub fn save_memo(&self, day: &str, project_id: i64, memo: &str) -> Res<()> {
-        self.0.execute(
-            "INSERT INTO report_rows (day, project_id, memo) VALUES (?1, ?2, ?3)
-             ON CONFLICT (day, project_id) DO UPDATE SET memo = excluded.memo",
-            params![day, project_id, memo],
-        )?;
-        Ok(())
-    }
-
-    /// Ticket key -> the client summary saved for it on `day`.
-    pub fn ticket_memos(&self, day: &str) -> Res<std::collections::HashMap<String, String>> {
-        let mut q = self.0.prepare("SELECT ticket, memo FROM ticket_memos WHERE day = ?1")?;
+    /// Task id -> the client summary saved for it on `day`.
+    pub fn task_memos(&self, day: &str) -> Res<std::collections::HashMap<i64, String>> {
+        let mut q = self.0.prepare("SELECT task_id, memo FROM task_memos WHERE day = ?1")?;
         let rows = q.query_map([day], |r| Ok((r.get(0)?, r.get(1)?)))?.collect();
         rows
     }
 
-    pub fn save_ticket_memo(&self, day: &str, ticket: &str, memo: &str) -> Res<()> {
+    pub fn save_task_memo(&self, day: &str, task_id: i64, memo: &str) -> Res<()> {
         self.0.execute(
-            "INSERT INTO ticket_memos (day, ticket, memo) VALUES (?1, ?2, ?3)
-             ON CONFLICT (day, ticket) DO UPDATE SET memo = excluded.memo",
-            params![day, ticket, memo],
-        )?;
-        Ok(())
-    }
-
-    pub fn save_minutes(&self, day: &str, project_id: i64, minutes: i64) -> Res<()> {
-        self.0.execute(
-            "INSERT INTO report_rows (day, project_id, minutes) VALUES (?1, ?2, ?3)
-             ON CONFLICT (day, project_id) DO UPDATE SET minutes = excluded.minutes",
-            params![day, project_id, minutes.clamp(0, 24 * 60)],
+            "INSERT INTO task_memos (day, task_id, memo) VALUES (?1, ?2, ?3)
+             ON CONFLICT (day, task_id) DO UPDATE SET memo = excluded.memo",
+            params![day, task_id, memo],
         )?;
         Ok(())
     }
@@ -538,8 +510,6 @@ mod tests {
         db.set_started(started, true, TUE).unwrap();
         db.set_started(long, true, MON).unwrap();
         db.set_done(loose, true, TUE).unwrap();
-        db.save_minutes(TUE, a, 90).unwrap();
-        db.save_memo(TUE, a, "memo").unwrap();
 
         let rows = db.report(TUE, TUE).unwrap();
         let got: Vec<_> = rows.iter().map(|r| (r.label.as_str(), titles(&r.tasks))).collect();
@@ -551,7 +521,6 @@ mod tests {
                 ("B", vec!["running since monday"]),
             ]
         );
-        assert_eq!((rows[1].minutes, rows[1].memo.as_str()), (90, "memo"));
         // Looking back, a task that is still running only counts for the day it was started.
         assert_eq!(db.report(TUE, WED).unwrap().len(), 2);
         assert_eq!(titles(&db.report(MON, WED).unwrap()[0].tasks), ["running since monday"]);
@@ -571,17 +540,6 @@ mod tests {
         assert_eq!(db.projects().unwrap().len(), 1);
         assert_eq!(db.add_project("A", "").unwrap(), a);
         assert_eq!(db.projects().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn minutes_and_memo_are_saved_independently_and_clamped() {
-        let db = db();
-        let id = db.add_task("t", "", None, Some(TUE)).unwrap();
-        db.set_done(id, true, TUE).unwrap();
-        db.save_memo(TUE, 0, "m").unwrap();
-        db.save_minutes(TUE, 0, -30).unwrap();
-        let row = &db.report(TUE, TUE).unwrap()[0];
-        assert_eq!((row.minutes, row.memo.as_str()), (0, "m"));
     }
 
     #[test]

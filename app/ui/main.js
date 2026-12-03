@@ -749,29 +749,30 @@ const views = {
   report() {
     const day = ui.reportDay ?? ui.snap.today;
     const body = h('div.scroll', {}, h('span.muted', {}, 'Завантаження…'));
-    const total = h('span.muted');
     const generate = h('button', {}, 'Скласти');
     const copyAll = h('button.primary', {}, 'Копіювати все');
     let rows = [];
     let unassigned = [];
-    let tickets = [];
-    const hours = (m) => `${String(m / 60).replace('.', ',')} год`;
-    const sum = () => (total.textContent = `Разом ${hours(rows.reduce((a, r) => a + r.minutes, 0))}`);
-    const load = (report) => { rows = report.rows; unassigned = report.unassigned; tickets = report.tickets; paint(); };
+    let memos = {};
+    const load = (report) => { rows = report.rows; unassigned = report.unassigned; memos = report.task_memos; paint(); };
+    // Tasks in progress or done that day, each with the project it belongs to.
+    const tasks = () => rows.flatMap((r) => r.tasks.map((t) => ({ task: t, label: r.label })));
     const paint = () => {
-      sum();
-      generate.textContent = rows.some((r) => r.memo) || tickets.some((t) => t.memo) ? 'Перегенерувати' : 'Скласти';
-      generate.disabled = copyAll.disabled = !rows.length && !tickets.length;
-      const empty = !rows.length && !unassigned.length && !tickets.length;
+      const list = tasks();
+      // Every folder with Claude Code work or commits that day, with the project it counts for.
+      const folders = [
+        ...unassigned.map((f) => ({ folder: f, project: undefined })),
+        ...rows.flatMap((r) => r.work.map((f) => ({ folder: f, project: r.project_id }))),
+      ];
+      generate.textContent = list.some(({ task }) => memos[task.id]) ? 'Перегенерувати' : 'Скласти';
+      generate.disabled = copyAll.disabled = !list.length;
       // Parts left out are false, which replaceChildren would show as the word.
       body.replaceChildren(...[
-        tickets.length > 0 && h('span.muted', {}, 'Тікети: що зроблено, коротко для клієнта'),
-        ...tickets.map(ticketCard),
-        tickets.length > 0 && rows.length > 0 && h('span.muted', {}, 'Проєкти'),
-        ...rows.map(card),
-        empty && h('span.muted', {}, 'Ні тікетів, ні закритих чи розпочатих задач, ні роботи в Claude Code чи комітів.'),
-        unassigned.length > 0 && h('span.muted', {}, 'Папки без проєкту: обери, куди їх зараховувати. Вибір запам\'ятовується.'),
-        ...unassigned.map(folderCard)].filter(Boolean));
+        list.length > 0 && h('span.muted', {}, 'Задачі: що зроблено, коротко для клієнта'),
+        ...list.map(taskCard),
+        !list.length && h('span.muted', {}, 'За цей день немає розпочатих чи закритих задач.'),
+        folders.length > 0 && h('span.muted', {}, 'Папки Claude Code: з якого проєкту брати роботу для задач. Вибір запам\'ятовується.'),
+        ...folders.map(folderCard)].filter(Boolean));
     };
     // Work done in the project's folders: Claude Code requests, active time, commits.
     const workLine = (work) => {
@@ -783,82 +784,40 @@ const views = {
       if (commits) parts.push(plural(commits, 'коміт', 'коміти', 'комітів'));
       return parts.join(' · ');
     };
-    // A ticket from the day's Claude Code sessions, with its summary for the client.
-    const ticketCard = (t) => {
+    // A task in progress or done that day, with its summary for the client.
+    const taskCard = ({ task, label }) => {
       const count = h('span.dim');
-      const memo = h('textarea', { value: t.memo, rows: 2, lang: 'en', placeholder: 'Що зроблено, для клієнта' });
+      const memo = h('textarea', { value: memos[task.id] ?? '', rows: 2, lang: 'en', placeholder: 'Що зроблено, для клієнта' });
       const counter = () => {
         const n = [...memo.value].length;
         count.textContent = `${n} / 140`;
         count.className = n > 140 ? 'dim bad' : 'dim';
       };
-      memo.oninput = () => { t.memo = memo.value; counter(); };
-      memo.onchange = () => call('save_ticket_memo', { day, ticket: t.key, memo: memo.value }).catch(console.error);
+      memo.oninput = () => { memos[task.id] = memo.value; counter(); };
+      memo.onchange = () => call('save_task_memo', { day, task: task.id, memo: memo.value }).catch(console.error);
       counter();
-      const facts = [
-        t.label,
-        t.active_minutes > 0 && `~${duration(t.active_minutes)}`,
-        t.requests.length > 0 && plural(t.requests.length, 'запит', 'запити', 'запитів'),
-        t.commits.length > 0 && plural(t.commits.length, 'коміт', 'коміти', 'комітів'),
-      ].filter(Boolean).join(' · ');
-      const source = [...t.notes, ...t.commits, ...t.requests];
       return h('div.card', {},
-        h('div.row', {}, h('b', {}, t.key), h('span.dim.grow.clip', {}, facts),
+        h('div.row', {}, h('b.grow.clip', { title: task.title }, task.title),
+          h('span.dim', {}, `${task.done ? 'готово' : 'в роботі'} · ${label}`),
           h('button', { onclick: () => copy(memo.value) }, 'Копіювати')),
         memo,
-        h('div.row', {}, h('span.dim.grow.clip', { title: source.join('\n') }, t.notes.at(-1) || t.requests.at(-1) || ''), count));
+        h('div.row', {}, h('span.dim.grow.clip', { title: task.body }, task.body), count));
     };
-    const folderCard = (f) => {
-      const pick = folderSelect(f.path, undefined, reload);
+    const folderCard = ({ folder: f, project }) => {
+      const pick = folderSelect(f.path, project, reload);
       return h('div.card', {},
         h('div.row', {}, h('b.grow.clip', { title: f.path }, folderName(f.path)), pick),
         h('div.row', {}, h('span.dim.grow.clip', { title: f.path }, workLine([f]))),
         f.requests.length > 0 && h('span.dim.clip', { title: f.requests.join('\n') }, f.requests.at(-1)));
     };
-    const card = (r) => {
-      const time = h('span.hours', {}, hours(r.minutes));
-      const set = async (minutes) => {
-        r.minutes = Math.max(0, Math.min(1440, minutes));
-        time.textContent = hours(r.minutes);
-        sum();
-        await call('save_minutes', { day, project: r.project_id, minutes: r.minutes }).catch(console.error);
-      };
-      const step = (by) => () => set(r.minutes + by);
-      const active = r.work.reduce((a, f) => a + f.active_minutes, 0);
-      // Claude Code time as a starting point, rounded to the same half hours as the buttons.
-      const guess = active && Math.max(30, Math.round(active / 30) * 30);
-      const done = [...r.tasks.map((t) => t.title), ...r.work.flatMap((f) => f.commits)];
-      const count = h('span.dim');
-      const memo = h('textarea', { value: r.memo, rows: 2, lang: 'en', placeholder: done.join('; ') });
-      const counter = () => {
-        const n = [...memo.value].length;
-        count.textContent = `${n} / 140`;
-        count.className = n > 140 ? 'dim bad' : 'dim';
-      };
-      memo.oninput = () => { r.memo = memo.value; counter(); };
-      memo.onchange = () => call('save_memo', { day, project: r.project_id, memo: memo.value }).catch(console.error);
-      counter();
-      return h('div.card', {},
-        h('div.row', {}, h('b.grow.clip', {}, r.label),
-          h('button.step', { onclick: step(-30), ariaLabel: 'Менше часу' }, '−'), time,
-          h('button.step', { onclick: step(30), ariaLabel: 'Більше часу' }, '+'),
-          h('button', { onclick: () => copy(memo.value) }, 'Копіювати')),
-        memo, h('div.row', {}, h('span.dim.grow.clip', { title: done.join('\n') }, done.join(' · ')), count),
-        r.work.length > 0 && h('div.row', {}, h('span.dim.grow.clip', { title: r.work.map((f) => f.path).join('\n') }, workLine(r.work)),
-          guess > 0 && r.minutes !== guess && h('button.ghost', { style: 'padding:1px 6px;font-size:11px', title: 'Взяти час із Claude Code', onclick: () => set(guess) }, `→ ${hours(guess)}`)),
-        r.work.length > 0 && h('div.row.wrap', { style: 'gap:6px 12px' }, r.work.map((f) => h('span.row', { style: 'gap:4px' },
-          h('span.dim.clip', { title: f.path, style: 'max-width:200px' }, folderName(f.path)),
-          folderSelect(f.path, r.project_id, reload)))));
-    };
-    // After a folder moves to another project: its work, time and tickets go with it.
+    // After a folder moves to another project: its work goes with it.
     const reload = () => call('report', { day }).then(load).catch(console.error);
     const copy = async (text) => {
       if (!text) return toast('Запис порожній');
       await call('copy_text', { text }).then(() => toast('Скопійовано', true)).catch(console.error);
     };
     copyAll.onclick = () => copy([
-      ...tickets.filter((t) => t.memo).map((t) => `${t.key}: ${t.memo}`),
-      ...rows.filter((r) => r.memo).map((r) => r.memo),
+      ...tasks().filter(({ task }) => memos[task.id]).map(({ task }) => memos[task.id]),
     ].join('\n'));
     generate.onclick = async () => {
       generate.disabled = true;
@@ -867,8 +826,8 @@ const views = {
         const result = await call('generate_report', { day });
         rows = result.report.rows;
         unassigned = result.report.unassigned;
-        tickets = result.report.tickets;
-        if (!result.by_claude) toast('Немає входу в Claude: записи складено з назв задач і комітів. Увійти можна в налаштуваннях.', true);
+        memos = result.report.task_memos;
+        if (!result.by_claude) toast('Немає входу в Claude: замість підсумків поставлено назви задач. Увійти можна в налаштуваннях.', true);
       } catch (e) {
         console.error(e);
       }
@@ -881,9 +840,9 @@ const views = {
       h('div.row', {}, h('button.ghost', { onclick: shift(-1), ariaLabel: 'Попередній день' }, '‹'),
         h('h1', {}, `Звіт: ${dayLong(day)}`),
         h('button.ghost', { onclick: shift(1), disabled: day >= ui.snap.today, ariaLabel: 'Наступний день' }, '›'),
-        h('span.grow'), total),
+        h('span.grow')),
       body,
-      h('div.row', {}, h('span.muted.grow', {}, 'Час розподіляєш сам, текст можна правити.'), generate, copyAll),
+      h('div.row', {}, h('span.muted.grow', {}, 'Текст можна правити.'), generate, copyAll),
     ];
   },
 

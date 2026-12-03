@@ -283,6 +283,9 @@ struct Event {
     sidechain: bool,
     #[serde(rename = "isMeta", default)]
     meta: bool,
+    /// The summary a compacted session continues from: Claude Code's text, not the user's.
+    #[serde(rename = "isCompactSummary", default)]
+    compact_summary: bool,
     #[serde(rename = "toolUseResult")]
     tool_result: Option<serde::de::IgnoredAny>,
     message: Option<Message>,
@@ -304,7 +307,7 @@ fn read_session(file: impl BufRead, start: DateTime<Utc>, end: DateTime<Utc>, ou
             continue;
         }
         let Ok(at) = DateTime::parse_from_rfc3339(&at).map(|t| t.with_timezone(&Utc)) else { continue };
-        let typed = if kind == "user" && !e.meta && e.tool_result.is_none() {
+        let typed = if kind == "user" && !e.meta && !e.compact_summary && e.tool_result.is_none() {
             e.message.as_ref().and_then(|m| m.content.as_ref()).and_then(request)
         } else {
             None
@@ -435,6 +438,7 @@ mod tests {
             r#"{"type":"user","cwd":"C:\\p","timestamp":"2026-11-27T09:06:00Z","message":{"content":"continue"}}"#,
             r#"{"type":"user","cwd":"C:\\p","timestamp":"2026-11-27T09:07:00Z","message":{"content":"<command-name>/clear</command-name> x y"}}"#,
             r#"{"type":"user","cwd":"C:\\p","timestamp":"2026-11-27T09:08:00Z","isSidechain":true,"message":{"content":"subagent task text here"}}"#,
+            r#"{"type":"user","cwd":"C:\\p","timestamp":"2026-11-27T09:08:30Z","isCompactSummary":true,"message":{"content":"This session is being continued from a previous conversation"}}"#,
             r#"{"type":"user","cwd":"C:\\p","timestamp":"2026-11-27T09:09:00Z","message":{"content":[{"type":"image"},{"type":"text","text":"look at   this\nscreenshot"}]}}"#,
             r#"{"type":"user","cwd":"C:\\p","timestamp":"2026-11-28T09:00:00Z","message":{"content":"next day request text"}}"#,
             r#"{"type":"user","cwd":"C:\\p","timestamp":"2026-11-27T09:10:00Z","message":{"content":"add a crash guard please"}}"#,
@@ -446,7 +450,7 @@ mod tests {
         read_session(lines.join("\n").as_bytes(), start, end, &mut out);
         let a = &out["C:\\p"];
         assert_eq!(a.requests, ["add a crash guard please", "look at this screenshot"]);
-        assert_eq!(a.times.len(), 7);
+        assert_eq!(a.times.len(), 8);
     }
 
     #[test]
