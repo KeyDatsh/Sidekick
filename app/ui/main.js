@@ -563,6 +563,21 @@ function workButtons() {
 const inactiveSizeLabel = (pct) => `Розмір неактивного вікна: ${pct}% від активного`;
 
 // Settings: start with Windows, and the work apps. `ui.openApps`: apps with a window open, to pick from.
+// The saved folder links, loaded on each visit to the settings.
+function folderLinks() {
+  const box = h('div.col', { style: 'gap:2px' }, h('span.muted', {}, 'Завантаження…'));
+  const load = () => call('folder_links').then((links) => box.replaceChildren(
+    ...links.length ? [] : [h('span.muted', {}, 'Поки жодної: папки прив’язуються у звіті.')],
+    ...links.map((l) => h('div.row', {},
+      h('span.grow.clip', { title: l.path }, folderName(l.path)),
+      folderSelect(l.path, l.project, load),
+      h('button.ghost', { title: 'Забути цю папку', ariaLabel: `Забути ${folderName(l.path)}`,
+        onclick: () => call('forget_folder', { path: l.path }).then(load, console.error) }, '✕'))),
+  ), console.error);
+  load();
+  return box;
+}
+
 function workAppsSettings(s, save) {
   const has = (app) => s.work_apps.some((a) => a.path.toLowerCase() === app.path.toLowerCase());
   const add = (app) => { if (!has(app)) { s.work_apps = [...s.work_apps, app]; save(); } };
@@ -599,6 +614,23 @@ function workAppsSettings(s, save) {
     h('div.row', { onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); addPath(); } } },
       path, h('button', { onclick: addPath }, 'Додати')),
     h('span.dim', {}, 'Закриття спершу просить програми закритися самим, а через 5 секунд закриває ті, що лишилися (наприклад, сховані в трей).'));
+}
+
+const folderName = (path) => path.split(/[\\/]/).pop();
+
+// Where a folder's work counts: a project, or nowhere. `current`: undefined when not linked yet.
+function folderSelect(path, current, done) {
+  return h('select', {
+    title: path,
+    style: 'width:auto;max-width:260px',
+    onchange: async (e) => {
+      const v = e.target.value;
+      await call('assign_folder', { path, project: v === 'skip' ? null : Number(v) }).catch(console.error);
+      done();
+    },
+  }, current === undefined && h('option', { disabled: true, selected: true }, 'Проєкт…'),
+  ui.snap.projects.map((p) => h('option', { value: p.id, selected: current === p.id }, projectLabel(p.id))),
+  h('option', { value: 'skip', selected: current === null }, 'Не враховувати'));
 }
 
 // The project for tasks typed into the list: the user's last pick, at first none (no client).
@@ -722,19 +754,24 @@ const views = {
     const copyAll = h('button.primary', {}, 'Копіювати все');
     let rows = [];
     let unassigned = [];
+    let tickets = [];
     const hours = (m) => `${String(m / 60).replace('.', ',')} год`;
     const sum = () => (total.textContent = `Разом ${hours(rows.reduce((a, r) => a + r.minutes, 0))}`);
-    const load = (report) => { rows = report.rows; unassigned = report.unassigned; paint(); };
+    const load = (report) => { rows = report.rows; unassigned = report.unassigned; tickets = report.tickets; paint(); };
     const paint = () => {
       sum();
-      generate.textContent = rows.some((r) => r.memo) ? 'Перегенерувати' : 'Скласти';
-      generate.disabled = copyAll.disabled = !rows.length;
-      const empty = !rows.length && !unassigned.length;
-      body.replaceChildren(
+      generate.textContent = rows.some((r) => r.memo) || tickets.some((t) => t.memo) ? 'Перегенерувати' : 'Скласти';
+      generate.disabled = copyAll.disabled = !rows.length && !tickets.length;
+      const empty = !rows.length && !unassigned.length && !tickets.length;
+      // Parts left out are false, which replaceChildren would show as the word.
+      body.replaceChildren(...[
+        tickets.length > 0 && h('span.muted', {}, 'Тікети: що зроблено, коротко для клієнта'),
+        ...tickets.map(ticketCard),
+        tickets.length > 0 && rows.length > 0 && h('span.muted', {}, 'Проєкти'),
         ...rows.map(card),
-        empty && h('span.muted', {}, 'Ні закритих чи розпочатих задач, ні роботи в Claude Code чи комітів.'),
+        empty && h('span.muted', {}, 'Ні тікетів, ні закритих чи розпочатих задач, ні роботи в Claude Code чи комітів.'),
         unassigned.length > 0 && h('span.muted', {}, 'Папки без проєкту: обери, куди їх зараховувати. Вибір запам\'ятовується.'),
-        ...unassigned.map(folderCard));
+        ...unassigned.map(folderCard)].filter(Boolean));
     };
     // Work done in the project's folders: Claude Code requests, active time, commits.
     const workLine = (work) => {
@@ -746,19 +783,35 @@ const views = {
       if (commits) parts.push(plural(commits, 'коміт', 'коміти', 'комітів'));
       return parts.join(' · ');
     };
-    const folderCard = (f) => {
-      const pick = h('select', {
-        style: 'width:auto',
-        onchange: async (e) => {
-          const v = e.target.value;
-          await call('assign_folder', { path: f.path, project: v === 'skip' ? null : Number(v) }).catch(console.error);
-          call('report', { day }).then(load).catch(console.error);
-        },
-      }, h('option', { disabled: true, selected: true }, 'Проєкт…'),
-      ui.snap.projects.map((p) => h('option', { value: p.id }, projectLabel(p.id))),
-      h('option', { value: 'skip' }, 'Не враховувати'));
+    // A ticket from the day's Claude Code sessions, with its summary for the client.
+    const ticketCard = (t) => {
+      const count = h('span.dim');
+      const memo = h('textarea', { value: t.memo, rows: 2, lang: 'en', placeholder: 'Що зроблено, для клієнта' });
+      const counter = () => {
+        const n = [...memo.value].length;
+        count.textContent = `${n} / 140`;
+        count.className = n > 140 ? 'dim bad' : 'dim';
+      };
+      memo.oninput = () => { t.memo = memo.value; counter(); };
+      memo.onchange = () => call('save_ticket_memo', { day, ticket: t.key, memo: memo.value }).catch(console.error);
+      counter();
+      const facts = [
+        t.label,
+        t.active_minutes > 0 && `~${duration(t.active_minutes)}`,
+        t.requests.length > 0 && plural(t.requests.length, 'запит', 'запити', 'запитів'),
+        t.commits.length > 0 && plural(t.commits.length, 'коміт', 'коміти', 'комітів'),
+      ].filter(Boolean).join(' · ');
+      const source = [...t.notes, ...t.commits, ...t.requests];
       return h('div.card', {},
-        h('div.row', {}, h('b.grow.clip', { title: f.path }, f.path.split(/[\\/]/).pop()), pick),
+        h('div.row', {}, h('b', {}, t.key), h('span.dim.grow.clip', {}, facts),
+          h('button', { onclick: () => copy(memo.value) }, 'Копіювати')),
+        memo,
+        h('div.row', {}, h('span.dim.grow.clip', { title: source.join('\n') }, t.notes.at(-1) || t.requests.at(-1) || ''), count));
+    };
+    const folderCard = (f) => {
+      const pick = folderSelect(f.path, undefined, reload);
+      return h('div.card', {},
+        h('div.row', {}, h('b.grow.clip', { title: f.path }, folderName(f.path)), pick),
         h('div.row', {}, h('span.dim.grow.clip', { title: f.path }, workLine([f]))),
         f.requests.length > 0 && h('span.dim.clip', { title: f.requests.join('\n') }, f.requests.at(-1)));
     };
@@ -792,13 +845,21 @@ const views = {
           h('button', { onclick: () => copy(memo.value) }, 'Копіювати')),
         memo, h('div.row', {}, h('span.dim.grow.clip', { title: done.join('\n') }, done.join(' · ')), count),
         r.work.length > 0 && h('div.row', {}, h('span.dim.grow.clip', { title: r.work.map((f) => f.path).join('\n') }, workLine(r.work)),
-          guess > 0 && r.minutes !== guess && h('button.ghost', { style: 'padding:1px 6px;font-size:11px', title: 'Взяти час із Claude Code', onclick: () => set(guess) }, `→ ${hours(guess)}`)));
+          guess > 0 && r.minutes !== guess && h('button.ghost', { style: 'padding:1px 6px;font-size:11px', title: 'Взяти час із Claude Code', onclick: () => set(guess) }, `→ ${hours(guess)}`)),
+        r.work.length > 0 && h('div.row.wrap', { style: 'gap:6px 12px' }, r.work.map((f) => h('span.row', { style: 'gap:4px' },
+          h('span.dim.clip', { title: f.path, style: 'max-width:200px' }, folderName(f.path)),
+          folderSelect(f.path, r.project_id, reload)))));
     };
+    // After a folder moves to another project: its work, time and tickets go with it.
+    const reload = () => call('report', { day }).then(load).catch(console.error);
     const copy = async (text) => {
       if (!text) return toast('Запис порожній');
       await call('copy_text', { text }).then(() => toast('Скопійовано', true)).catch(console.error);
     };
-    copyAll.onclick = () => copy(rows.filter((r) => r.memo).map((r) => r.memo).join('\n'));
+    copyAll.onclick = () => copy([
+      ...tickets.filter((t) => t.memo).map((t) => `${t.key}: ${t.memo}`),
+      ...rows.filter((r) => r.memo).map((r) => r.memo),
+    ].join('\n'));
     generate.onclick = async () => {
       generate.disabled = true;
       generate.textContent = 'Складаю…';
@@ -806,6 +867,7 @@ const views = {
         const result = await call('generate_report', { day });
         rows = result.report.rows;
         unassigned = result.report.unassigned;
+        tickets = result.report.tickets;
         if (!result.by_claude) toast('Немає входу в Claude: записи складено з назв задач і комітів. Увійти можна в налаштуваннях.', true);
       } catch (e) {
         console.error(e);
@@ -938,6 +1000,8 @@ const views = {
               toast(keyInput.value.trim() ? 'Ключ збережено' : 'Ключ видалено', true);
               loadAuth();
             }) }, 'Зберегти')))),
+        section('Папки Claude Code', 'До якого проєкту зараховується робота в папці. ✕: забути, тоді звіт спитає знову.',
+          folderLinks()),
         section('Проєкти', 'Нові додаються під час створення задачі.',
           h('div.col', { style: 'gap:2px' }, ui.snap.projects.map((p) => h('div.row', {}, h('span.grow.clip', {}, projectLabel(p.id)),
             h('button.ghost', { onclick: act(() => call('archive_project', { id: p.id })) }, 'В архів')))))),

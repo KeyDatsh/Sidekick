@@ -40,6 +40,12 @@ CREATE TABLE IF NOT EXISTS report_rows (
     PRIMARY KEY (day, project_id)
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ticket_memos (
+    day TEXT NOT NULL,
+    ticket TEXT NOT NULL,          -- tracker key, such as ITEWEB-127
+    memo TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (day, ticket)
+);
 CREATE TABLE IF NOT EXISTS meetings (
     id INTEGER PRIMARY KEY,
     started_at TEXT NOT NULL,      -- local time, YYYY-MM-DD HH:MM:SS
@@ -330,6 +336,12 @@ impl Db {
         Ok(())
     }
 
+    /// Drops the link: the report asks about the folder again.
+    pub fn forget_folder(&self, path: &str) -> Res<()> {
+        self.0.execute("DELETE FROM folders WHERE path = ?1", [path])?;
+        Ok(())
+    }
+
     /// The report row of a project, without its tasks.
     pub fn report_row(&self, day: &str, project_id: i64) -> Res<ReportRow> {
         let label = self
@@ -354,6 +366,22 @@ impl Db {
             "INSERT INTO report_rows (day, project_id, memo) VALUES (?1, ?2, ?3)
              ON CONFLICT (day, project_id) DO UPDATE SET memo = excluded.memo",
             params![day, project_id, memo],
+        )?;
+        Ok(())
+    }
+
+    /// Ticket key -> the client summary saved for it on `day`.
+    pub fn ticket_memos(&self, day: &str) -> Res<std::collections::HashMap<String, String>> {
+        let mut q = self.0.prepare("SELECT ticket, memo FROM ticket_memos WHERE day = ?1")?;
+        let rows = q.query_map([day], |r| Ok((r.get(0)?, r.get(1)?)))?.collect();
+        rows
+    }
+
+    pub fn save_ticket_memo(&self, day: &str, ticket: &str, memo: &str) -> Res<()> {
+        self.0.execute(
+            "INSERT INTO ticket_memos (day, ticket, memo) VALUES (?1, ?2, ?3)
+             ON CONFLICT (day, ticket) DO UPDATE SET memo = excluded.memo",
+            params![day, ticket, memo],
         )?;
         Ok(())
     }

@@ -11,6 +11,7 @@ mod window;
 mod work;
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
     str::FromStr,
     sync::{
@@ -318,14 +319,65 @@ struct Report {
     rows: Vec<ReportRow>,
     /// Folders with work on that day that are not linked to a project yet.
     unassigned: Vec<work::Folder>,
+    /// Tickets worked on that day, from all folders, each with its client summary.
+    tickets: Vec<ReportTicket>,
+}
+
+/// A ticket's work from every folder it came up in.
+#[derive(Serialize, Debug, Clone)]
+pub struct ReportTicket {
+    pub key: String,
+    /// The project of the folders it was worked in, when they are linked to one.
+    pub label: String,
+    pub requests: Vec<String>,
+    pub commits: Vec<String>,
+    pub notes: Vec<String>,
+    pub active_minutes: i64,
+    pub memo: String,
+}
+
+fn merge_tickets(folders: &[(&work::Folder, String)], memos: &HashMap<String, String>) -> Vec<ReportTicket> {
+    let mut out: Vec<ReportTicket> = vec![];
+    for (folder, label) in folders {
+        for t in &folder.tickets {
+            let i = match out.iter().position(|r| r.key == t.key) {
+                Some(i) => i,
+                None => {
+                    out.push(ReportTicket {
+                        key: t.key.clone(),
+                        label: label.clone(),
+                        requests: vec![],
+                        commits: vec![],
+                        notes: vec![],
+                        active_minutes: 0,
+                        memo: memos.get(&t.key).cloned().unwrap_or_default(),
+                    });
+                    out.len() - 1
+                }
+            };
+            let r = &mut out[i];
+            if r.label.is_empty() {
+                r.label = label.clone();
+            }
+            r.active_minutes += t.active_minutes;
+            for (to, from) in [(&mut r.requests, &t.requests), (&mut r.commits, &t.commits), (&mut r.notes, &t.notes)] {
+                for x in from {
+                    if !to.contains(x) {
+                        to.push(x.clone());
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Tasks from the database plus Claude Code sessions and commits, grouped by project.
 fn build_report(app: &App, day: &str) -> Cmd<Report> {
     let date: NaiveDate = day.parse().map_err(|_| format!("Невірна дата: {day}"))?;
-    let (mut rows, folders) = {
+    let (mut rows, folders, ticket_memos) = {
         let db = app.db();
-        (db.report(day, &iso(today())).map_err(err)?, db.folders().map_err(err)?)
+        (db.report(day, &iso(today())).map_err(err)?, db.folders().map_err(err)?, db.ticket_memos(day).map_err(err)?)
     };
     // Linked repositories are checked for commits even on days without a Claude Code session.
     let repos: Vec<String> = folders.iter().filter(|(_, p)| p.is_some()).map(|(f, _)| f.clone()).collect();
@@ -349,7 +401,13 @@ fn build_report(app: &App, day: &str) -> Cmd<Report> {
             },
         }
     }
-    Ok(Report { rows, unassigned })
+    let mut sources: Vec<(&work::Folder, String)> = vec![];
+    for row in &rows {
+        sources.extend(row.work.iter().map(|f| (f, row.label.clone())));
+    }
+    sources.extend(unassigned.iter().map(|f| (f, String::new())));
+    let tickets = merge_tickets(&sources, &ticket_memos);
+    Ok(Report { rows, unassigned, tickets })
 }
 
 /// `(async)`: reading the sessions must not block the window.
@@ -368,6 +426,27 @@ fn assign_folder(app: State<App>, path: String, project: Option<i64>) -> Cmd<()>
 }
 
 #[derive(Serialize)]
+struct FolderLink {
+    path: String,
+    /// None: left out of reports.
+    project: Option<i64>,
+}
+
+/// Every saved folder link, to change in the settings.
+#[tauri::command]
+fn folder_links(app: State<App>) -> Cmd<Vec<FolderLink>> {
+    let mut links: Vec<FolderLink> =
+        app.db().folders().map_err(err)?.into_iter().map(|(path, project)| FolderLink { path, project }).collect();
+    links.sort_by_key(|l| l.path.to_lowercase());
+    Ok(links)
+}
+
+#[tauri::command]
+fn forget_folder(app: State<App>, path: String) -> Cmd<()> {
+    app.db().forget_folder(&path).map_err(err)
+}
+
+#[derive(Serialize)]
 struct Generated {
     report: Report,
     /// False: no API key and no `ant` login, the memos are just task titles and commits.
@@ -378,19 +457,25 @@ struct Generated {
 #[tauri::command(async)]
 fn generate_report(app: State<App>, day: String) -> Cmd<Generated> {
     let mut report = build_report(&app, &day)?;
-    if report.rows.is_empty() {
-        return Err("За цей день немає ні задач, ні роботи в прив'язаних папках".into());
+    if report.rows.is_empty() && report.tickets.is_empty() {
+        return Err("За цей день немає ні задач, ні тікетів, ні роботи в прив'язаних папках".into());
     }
     let auth = claude_auth();
-    let memos = match &auth {
-        Some(auth) => llm::draft(auth, &report.rows)?,
-        None => llm::draft_offline(&report.rows),
+    let (memos, ticket_memos) = match &auth {
+        Some(auth) => llm::draft(auth, &report.rows, &report.tickets)?,
+        None => (llm::draft_offline(&report.rows), llm::tickets_offline(&report.tickets)),
     };
     let db = app.db();
     for row in &mut report.rows {
         if let Some(memo) = memos.get(&row.project_id) {
             db.save_memo(&day, row.project_id, memo).map_err(err)?;
             row.memo = memo.clone();
+        }
+    }
+    for t in &mut report.tickets {
+        if let Some(memo) = ticket_memos.get(&t.key) {
+            db.save_ticket_memo(&day, &t.key, memo).map_err(err)?;
+            t.memo = memo.clone();
         }
     }
     Ok(Generated { report, by_claude: auth.is_some() })
@@ -400,6 +485,15 @@ fn generate_report(app: State<App>, day: String) -> Cmd<Generated> {
 fn save_memo(app: State<App>, day: String, project: i64, memo: String) -> Cmd<()> {
     valid_day(&day)?;
     app.db().save_memo(&day, project, &memo).map_err(err)
+}
+
+#[tauri::command]
+fn save_ticket_memo(app: State<App>, day: String, ticket: String, memo: String) -> Cmd<()> {
+    valid_day(&day)?;
+    if work::ticket_keys(&ticket) != [ticket.clone()] {
+        return Err(format!("Невідомий тікет: {ticket}"));
+    }
+    app.db().save_ticket_memo(&day, &ticket, &memo).map_err(err)
 }
 
 #[tauri::command]
@@ -658,7 +752,7 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             snapshot, plan_seen, add_project, archive_project, add_task, update_task, move_task, set_done,
-            set_started, reorder_tasks, delete_task, open_apps, start_work, finish_work, clipboard_draft, copy_text, report, assign_folder, generate_report, save_memo,
+            set_started, reorder_tasks, delete_task, open_apps, start_work, finish_work, clipboard_draft, copy_text, report, assign_folder, folder_links, forget_folder, generate_report, save_memo, save_ticket_memo,
             save_minutes, claude_auth_source, start_claude_login, finish_claude_login, cancel_claude_login, set_api_key, save_settings, start_meeting, stop_meeting, audio_devices, deactivate, quit
         ])
         .setup(|app| {
