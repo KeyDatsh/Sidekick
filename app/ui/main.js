@@ -290,7 +290,7 @@ function inactive() {
     h('div.row', {}, h('b.grow', {}, `Сьогодні · ${tasks.length - open.length} з ${tasks.length} готово`),
       h('span.muted', {}, dayShort(ui.snap.today))),
     h('div.scroll', {}, open.slice(0, 8).map((t) =>
-      h('div.row', {}, h('span.dot'), h('span.grow.clip', {}, t.title), h('span.muted', {}, projectLabel(t.project_id))))),
+      h('div.row', {}, h(`span.dot${t.started ? '' : '.idle'}`), h('span.grow.clip', {}, t.title), h('span.muted', {}, projectLabel(t.project_id))))),
     h('div.muted', {}, `${hotkeyLabel(ui.snap.settings.toggle_hotkey)}, щоб активувати. Мишка проходить крізь вікно.`),
   ];
 }
