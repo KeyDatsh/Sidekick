@@ -207,6 +207,26 @@ fn add_project(app: State<App>, client: String, name: String) -> Cmd<i64> {
     app.db().add_project(&client, &name).map_err(err)
 }
 
+/// Drafts a task from the user's notes with Claude. Nothing is saved: the user checks it first.
+/// `(async)`: the network call must not block the window.
+#[tauri::command(async)]
+fn ai_task(app: State<App>, notes: String) -> Cmd<llm::TaskDraft> {
+    let auth = claude_auth().ok_or("Для AI потрібен вхід у Claude або ключ API: це в налаштуваннях.")?;
+    let projects = {
+        let db = app.db();
+        let folders = db.folders().map_err(err)?;
+        db.projects()
+            .map_err(err)?
+            .into_iter()
+            .map(|p| {
+                let linked = folders.iter().filter(|(_, id)| *id == Some(p.id)).map(|(f, _)| f.clone()).collect();
+                (p.id, p.client, p.name, linked)
+            })
+            .collect::<Vec<_>>()
+    };
+    llm::task_draft(&auth, &notes, &projects)
+}
+
 #[tauri::command]
 fn archive_project(app: State<App>, id: i64) -> Cmd<()> {
     app.db().archive_project(id).map_err(err)
@@ -675,7 +695,7 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             snapshot, plan_seen, add_project, archive_project, add_task, update_task, move_task, set_done,
-            set_started, reorder_tasks, delete_task, open_apps, start_work, finish_work, clipboard_draft, copy_text, report, assign_folder, folder_links, forget_folder, generate_report, save_task_memo,
+            set_started, reorder_tasks, delete_task, open_apps, start_work, finish_work, clipboard_draft, copy_text, report, assign_folder, folder_links, forget_folder, generate_report, ai_task, save_task_memo,
             claude_auth_source, start_claude_login, finish_claude_login, cancel_claude_login, set_api_key, save_settings, start_meeting, stop_meeting, audio_devices, deactivate, quit
         ])
         .setup(|app| {

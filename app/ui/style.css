@@ -46,6 +46,10 @@ button.meet svg { color: var(--muted); }
 button.meet.on { background: rgba(255,255,255,.1); font-weight: 600; }
 button.meet.live svg { color: var(--accent); }
 button.icon { display: flex; align-items: center; }
+button.ai { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.add { align-items: stretch; }
+.add button.ai { padding-top: 0; padding-bottom: 0; }
+button.ai:not(.primary) svg { color: var(--accent); }
 button.icon.on { background: rgba(255,255,255,.08); color: #fff; }
 .divider { width: 1px; height: 18px; margin: 0 4px; background: rgba(255,255,255,.12); flex: none; }
 .plan { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 6px;

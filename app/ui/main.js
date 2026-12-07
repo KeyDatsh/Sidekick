@@ -33,6 +33,7 @@ function h(spec, props, ...children) {
 const ICONS = {
   gear: [['circle', { cx: 12, cy: 12, r: 3 }], ['path', { d: 'M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.8 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.8-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0-1.2-2.8H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 2.8-1.2V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.8 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.8H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z' }]],
   mic: [['rect', { x: 9, y: 2, width: 6, height: 12, rx: 3 }], ['path', { d: 'M5 10v2a7 7 0 0 0 14 0v-2M12 19v3' }]],
+  spark: [['path', { d: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z' }], ['path', { d: 'M19 15l.7 1.8 1.8.7-1.8.7L19 20l-.7-1.8-1.8-.7 1.8-.7z' }]],
   move: [['rect', { x: 3, y: 5, width: 18, height: 16, rx: 2 }], ['path', { d: 'M16 3v4M8 3v4M3 11h18' }], ['path', { d: 'M10 16h6M14 14l2 2-2 2' }]],
 };
 function icon(name, size = 14) {
@@ -408,19 +409,26 @@ function projectPicker(form) {
     const shown = clients().filter((c) => !f || c.toLowerCase().includes(f)
       || projectsOf(c).some((p) => p.name.toLowerCase().includes(f)));
     clientList.replaceChildren(
-      ...shown.slice(0, 10).map((c) => chip(client === c, c, () => {
+      // Suggested by the AI and created with the task; a click drops it.
+      !!form.newProject && h('button.choice.on', { type: 'button', title: 'Буде створено разом із задачею. Натисни, щоб прибрати.',
+        onclick: () => { form.newProject = null; paint(); } },
+      `+ ${form.newProject.client}${form.newProject.name ? ` · ${form.newProject.name}` : ''} (новий)`),
+      ...shown.slice(0, 10).map((c) => chip(client === c && !form.newProject, c, () => {
         client = c;
         form.project = projectsOf(c)[0].id;
+        form.newProject = null;
         adding = null;
         paint();
       })),
-      chip(form.project === null, 'Без замовника', () => { client = null; form.project = null; adding = null; paint(); }),
+      chip(form.project === null && !form.newProject, 'Без замовника', () => {
+        client = null; form.project = null; form.newProject = null; adding = null; paint();
+      }),
       plus('client', '+ Новий замовник'));
-    projectRow.style.display = client ? '' : 'none';
+    projectRow.style.display = client && !form.newProject ? '' : 'none';
     if (client) {
       projectList.replaceChildren(
         ...projectsOf(client).map((p) => chip(form.project === p.id, p.name || 'Без проєкту',
-          () => { form.project = p.id; paint(); })),
+          () => { form.project = p.id; form.newProject = null; paint(); })),
         plus('project', '+ Новий проєкт'));
     }
     newRow.style.display = adding ? 'flex' : 'none';
@@ -432,6 +440,7 @@ function projectPicker(form) {
     const c = adding === 'client' ? newClient.value : client;
     try {
       form.project = await call('add_project', { client: c, name: newName.value });
+      form.newProject = null;
       ui.snap.projects = (await call('snapshot', { day: ui.snap.today })).projects;
       client = current()?.client ?? null;
       adding = null;
@@ -450,7 +459,7 @@ function projectPicker(form) {
   return box;
 }
 
-function taskForm(title, form, submitText, onsubmit, extra) {
+function taskForm(title, form, submitText, onsubmit, extra, titleExtra) {
   const save = async (e) => {
     e.preventDefault();
     try {
@@ -460,7 +469,7 @@ function taskForm(title, form, submitText, onsubmit, extra) {
     }
   };
   return [
-    drag(h('div.row', {}, h('h1', {}, title))),
+    drag(h('div.row', {}, h('h1.grow', {}, title), titleExtra)),
     h('form.col.grow', { style: 'gap:10px;min-height:0', onsubmit: save, onkeydown: (e) => { if (e.key === 'Enter' && e.ctrlKey) save(e); } },
       h('label.col', {}, 'Заголовок', h('input', { value: form.title, 'data-focus': '', oninput: (e) => (form.title = e.target.value) })),
       h('label.col', {}, 'Текст', h('textarea', { value: form.body, rows: 3, oninput: (e) => (form.body = e.target.value) })),
@@ -633,11 +642,6 @@ function folderSelect(path, current, done) {
   h('option', { value: 'skip', selected: current === null }, 'Не враховувати'));
 }
 
-// The project for tasks typed into the list: the user's last pick, at first none (no client).
-function newProject() {
-  return ui.snap.projects.some((p) => p.id === ui.newProject) ? ui.newProject : null;
-}
-
 // Until «Почати день», today's list opens with what the day holds: tasks, and how many came over.
 function planBanner() {
   if (!ui.snap.plan_due || ui.day !== ui.snap.today) return null;
@@ -654,6 +658,28 @@ function planBanner() {
     h('button.primary', { onclick: act(() => call('plan_seen')) }, 'Почати день'));
 }
 
+// The AI drafts a task from notes: title, short description, project. `ui.aiBusy` while it works.
+function openAi(notes) {
+  ui.aiNotes = notes || '';
+  ui.view = 'ai';
+  draw();
+}
+
+async function aiDraft(notes) {
+  ui.aiBusy = true;
+  draw();
+  try {
+    return await call('ai_task', { notes });
+  } finally {
+    ui.aiBusy = false;
+  }
+}
+
+const aiButton = (onclick, text = 'AI') => h('button.ai', {
+  type: 'button', onclick, disabled: !!ui.aiBusy,
+  title: 'AI складе заголовок і короткий опис та підбере проєкт',
+}, icon('spark'), ui.aiBusy ? 'Складаю…' : text);
+
 const views = {
   tasks() {
     const tabs = ui.snap.tabs.map((t) => {
@@ -664,30 +690,55 @@ const views = {
     const input = h('input', {
       placeholder: 'Нова задача…',
       'data-focus': '',
+      title: 'Enter: додати як є. Ctrl + Enter: скласти задачу з AI',
       onkeydown: async (e) => {
+        if (e.key === 'Enter' && e.ctrlKey) return openAi(input.value);
         if (e.key !== 'Enter' || !input.value.trim()) return;
         await act(() => call('add_task', {
-          title: input.value, body: '', project: newProject(), day: ui.day === 'later' ? null : ui.day,
+          title: input.value, body: '', project: null, day: ui.day === 'later' ? null : ui.day,
         }))();
       },
     });
-    // Where the new task goes: grouped by client; the choice stays until changed.
-    const byClient = Map.groupBy(ui.snap.projects, (p) => p.client);
-    const where = h('select', {
-      title: 'Замовник і проєкт нової задачі',
-      style: 'width:auto;max-width:45%',
-      onchange: (e) => (ui.newProject = e.target.value ? Number(e.target.value) : null),
-    }, h('option', { value: '', selected: newProject() === null }, 'Без клієнта'),
-    [...byClient].map(([client, projects]) => h('optgroup', { label: client },
-      projects.map((p) => h('option', { value: p.id, selected: newProject() === p.id }, p.name ? `${client} · ${p.name}` : client)))));
     return [
       header(),
       h('div.days', {}, tabs),
       planBanner(),
       workButtons(),
       h('div.scroll', {}, ui.snap.tasks.map(taskRow), !ui.snap.tasks.length && h('span.muted', {}, 'Тут поки нічого немає.')),
-      h('div.row', {}, h('div.grow', {}, input), where),
+      h('div.row.add', {}, h('div.grow', {}, input), aiButton(() => openAi(input.value))),
       h('span.dim', {}, `${hotkeyLabel(ui.snap.settings.quick_hotkey)}: задача з буфера.`),
+    ];
+  },
+
+  // Notes in the user's own words; the AI turns them into a task in the form below.
+  ai() {
+    const notes = h('textarea', {
+      value: ui.aiNotes || '',
+      'data-focus': '',
+      style: 'flex:1;min-height:120px',
+      placeholder: 'Опиши задачу своїми словами або встав лист клієнта. AI складе заголовок і короткий опис та підбере замовника й проєкт: існуючий або новий.',
+      oninput: (e) => (ui.aiNotes = e.target.value),
+    });
+    const run = async () => {
+      if (!notes.value.trim() || ui.aiBusy) return;
+      try {
+        const d = await aiDraft(notes.value);
+        ui.draft = { title: d.title, body: d.body, project: d.project ?? null, newProject: d.new_project,
+          day: ui.day === 'later' ? null : ui.day, from: 'ai' };
+        ui.aiNotes = '';
+        ui.view = 'quick';
+      } catch {
+        // call() showed the error; the notes stay
+      }
+      draw();
+    };
+    notes.onkeydown = (e) => { if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); run(); } };
+    return [
+      drag(h('div.row', {}, h('h1', {}, 'Нова задача з AI'))),
+      notes,
+      h('div.row', {}, h('span.dim.grow', {}, 'Ctrl + Enter: скласти. Задачу ще можна буде виправити.'),
+        h('button.ghost', { onclick: escape }, 'Esc'),
+        h('button.primary.ai', { onclick: run, disabled: !!ui.aiBusy }, icon('spark'), ui.aiBusy ? 'Складаю…' : 'Скласти задачу')),
     ];
   },
 
@@ -698,12 +749,26 @@ const views = {
       h(`button.choice${form.day === t.day ? '.on' : ''}`, { type: 'button', onclick: () => { form.day = t.day; paint(); } },
         t.day ? dayName(t.day) : 'Пізніше')));
     paint();
-    return taskForm('Нова задача з буфера обміну', form, 'Створити · Enter', async (f) => {
-      await call('add_task', { title: f.title, body: f.body, project: f.project, day: f.day });
+    const fromAi = form.from === 'ai';
+    // In the clipboard form: let the AI rewrite what was copied.
+    const rewrite = !fromAi && aiButton(async () => {
+      try {
+        const d = await aiDraft([form.title, form.body].filter(Boolean).join('\n'));
+        Object.assign(form, { title: d.title, body: d.body, project: d.project ?? null, newProject: d.new_project });
+      } catch {
+        // call() showed the error
+      }
+      draw();
+    }, 'Скласти з AI');
+    return taskForm(fromAi ? 'Нова задача: перевір і створи' : 'Нова задача з буфера обміну', form, 'Створити · Enter', async (f) => {
+      let project = f.project;
+      if (f.newProject) project = await call('add_project', { client: f.newProject.client, name: f.newProject.name });
+      await call('add_task', { title: f.title, body: f.body, project, day: f.day });
       ui.draft = null;
+      if (fromAi) return go('tasks');
       ui.view = 'tasks';
       await invoke('deactivate');
-    }, days);
+    }, days, rewrite);
   },
 
   edit() {
@@ -972,8 +1037,9 @@ const views = {
 function escape() {
   if (closeMoveMenu()) return;
   if (ui.view === 'start') ui.view = 'tasks'; // the start screen is only for the launch
-  if (['quick', 'edit', 'settings'].includes(ui.view)) {
-    const wasQuick = ui.view === 'quick';
+  if (['quick', 'edit', 'settings', 'ai'].includes(ui.view)) {
+    // The clipboard form was opened by its hotkey from another app: Esc goes back there.
+    const wasQuick = ui.view === 'quick' && ui.draft?.from !== 'ai';
     ui.draft = null;
     go('tasks');
     if (!wasQuick) return;
