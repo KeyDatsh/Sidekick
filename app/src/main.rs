@@ -69,12 +69,8 @@ impl Hotkeys {
 struct Settings {
     toggle_hotkey: String,
     quick_hotkey: String,
-    /// Background opacity of the inactive window, percent.
+    /// Background opacity of the see-through windows (tasks, meeting), percent.
     opacity: u8,
-    /// Background opacity of the active window, percent.
-    active_opacity: u8,
-    /// Size of the inactive window, percent of the active one (which is set by dragging its edges).
-    inactive_scale: u8,
     /// Folder with the speech models; empty means the default, see `models_dir`.
     models_dir: String,
     pause_hotkey: String,
@@ -98,8 +94,6 @@ impl Settings {
             // Not the mockup's Ctrl+Shift+V: registered globally it would take "paste as plain text" from every app.
             quick_hotkey: get("quick_hotkey", "Ctrl+Alt+KeyV"),
             opacity: get("opacity", "62").parse().unwrap_or(62),
-            active_opacity: get("active_opacity", "96").parse().unwrap_or(96),
-            inactive_scale: get("inactive_scale", "100").parse().unwrap_or(100),
             models_dir: get("models_dir", ""),
             pause_hotkey: get("pause_hotkey", "Ctrl+Alt+KeyP"),
             mic_device: get("mic_device", ""),
@@ -148,6 +142,8 @@ struct Snapshot {
     projects: Vec<Project>,
     plan_due: bool,
     active: bool,
+    /// The see-through windows can be moved and resized.
+    layout: bool,
     hotkeys_ok: bool,
     settings: Settings,
     meeting: MeetingView,
@@ -163,7 +159,7 @@ struct MeetingView {
 }
 
 #[tauri::command]
-fn snapshot(app: State<App>, day: Option<String>) -> Cmd<Snapshot> {
+fn snapshot(handle: AppHandle, app: State<App>, day: Option<String>) -> Cmd<Snapshot> {
     // Before the database lock: the worker's reader takes the meeting lock, then the database.
     let (status, meeting_id) = (app.meeting.status(), app.meeting.id());
     let db = app.db();
@@ -177,6 +173,7 @@ fn snapshot(app: State<App>, day: Option<String>) -> Cmd<Snapshot> {
         projects: db.projects().map_err(err)?,
         plan_due: db.setting("plan_seen").map_err(err)?.as_deref() != Some(&today),
         active: app.window.active.load(Relaxed),
+        layout: window::layout(&handle),
         hotkeys_ok: app.hotkeys.lock().is_ok_and(|k| k.is_some()),
         settings: Settings::load(&db),
         meeting: MeetingView {
@@ -562,8 +559,10 @@ fn set_api_key(key: String) -> Cmd<()> {
 #[tauri::command]
 fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Cmd<()> {
     set_hotkeys(&handle, settings.hotkeys()?)?;
-    if let Some(window) = handle.get_webview_window("main") {
-        window::set_capture_visible(&window, settings.show_in_capture).map_err(err)?;
+    for label in window::ALL {
+        if let Some(window) = handle.get_webview_window(label) {
+            window::set_capture_visible(&window, settings.show_in_capture).map_err(err)?;
+        }
     }
     let db = app.db();
     db.set_setting("show_in_capture", if settings.show_in_capture { "1" } else { "0" }).map_err(err)?;
@@ -584,8 +583,6 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Cmd<
         app.gate.start(cable, mic);
     }
     let db = app.db();
-    db.set_setting("active_opacity", &settings.active_opacity.clamp(20, 100).to_string()).map_err(err)?;
-    db.set_setting("inactive_scale", &settings.inactive_scale.clamp(30, 100).to_string()).map_err(err)?;
     db.set_setting("opacity", &settings.opacity.clamp(20, 100).to_string()).map_err(err)
 }
 
@@ -622,6 +619,18 @@ fn set_hotkeys(handle: &AppHandle, new: Hotkeys) -> Cmd<()> {
 #[tauri::command]
 fn deactivate(handle: AppHandle) {
     window::set_active(&handle, false, None);
+}
+
+/// Layout mode: the tasks and meeting windows can be moved and resized.
+#[tauri::command]
+fn set_layout(handle: AppHandle, on: bool) {
+    window::set_layout(&handle, on);
+}
+
+/// The meeting page has subtitles or a pause phrase to show, or no longer has.
+#[tauri::command]
+fn meeting_window(handle: AppHandle, show: bool) {
+    window::want_meeting(&handle, show);
 }
 
 #[tauri::command]
@@ -696,7 +705,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             snapshot, plan_seen, add_project, archive_project, add_task, update_task, move_task, set_done,
             set_started, reorder_tasks, delete_task, open_apps, start_work, finish_work, clipboard_draft, copy_text, report, assign_folder, folder_links, forget_folder, generate_report, ai_task, save_task_memo,
-            claude_auth_source, start_claude_login, finish_claude_login, cancel_claude_login, set_api_key, save_settings, start_meeting, stop_meeting, audio_devices, deactivate, quit
+            claude_auth_source, start_claude_login, finish_claude_login, cancel_claude_login, set_api_key, save_settings, start_meeting, stop_meeting, audio_devices, deactivate, set_layout, meeting_window, quit
         ])
         .setup(|app| {
             let handle = app.handle();
@@ -717,15 +726,22 @@ fn main() {
             // The call's microphone goes through the gate from the start, meeting or not.
             let gate = handle.state::<App>().gate.start(&settings.cable_device, &settings.mic_device);
             eprintln!("gate: {}", gate.note);
+            let hotkeys = settings.hotkeys().and_then(|k| set_hotkeys(handle, k));
+            if let Err(e) = &hotkeys {
+                eprintln!("{e}");
+            }
+            // Without a hotkey the window could never be activated: it opens, and its page on the settings
+            // to pick another one. Otherwise on the start screen, but not after a crash: that may be mid-call.
+            let open = hotkeys.is_err() || !std::env::args().any(|a| a == guard::RESTART_FLAG);
+            if open {
+                window::open_at_launch(handle);
+            }
             window::create(handle)?;
             create_tray(handle)?;
-            if let Err(e) = settings.hotkeys().and_then(|k| set_hotkeys(handle, k)) {
-                // Without a hotkey the window could never be activated: open it so the user can pick another one.
-                eprintln!("{e}");
-                window::set_active(handle, true, Some("settings"));
-            } else if !std::env::args().any(|a| a == guard::RESTART_FLAG) {
-                // Opens on the start screen. Not after a crash: that may be mid-call.
-                window::set_active(handle, true, Some("start"));
+            // Off the start: schtasks takes a moment.
+            std::thread::spawn(apps::move_autostart);
+            if open {
+                window::set_active(handle, true, None);
             }
             Ok(())
         })

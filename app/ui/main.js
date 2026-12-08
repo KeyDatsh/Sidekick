@@ -3,7 +3,11 @@
 // User text always goes through textContent/value, never innerHTML.
 
 const { invoke } = window.__TAURI__.core;
-const { listen } = window.__TAURI__.event;
+const { listen, emit } = window.__TAURI__.event;
+// Which window this page is in: 'tasks' (today's tasks, see-through), 'control' (everything else),
+// 'meeting' (subtitles, see-through). See window.rs.
+const ROLE = window.__TAURI__.window.getCurrentWindow().label;
+const CONTROL = ROLE === 'control';
 
 const ui = { active: false, view: 'tasks', day: null, reportDay: null, editing: null, draft: null, snap: null };
 // Subtitles arrive as events between refreshes; the snapshot brings back the saved ones after a reload.
@@ -137,28 +141,38 @@ async function refresh() {
   }
   if (firstLoad || newDay) {
     ui.day = snap.today;
-    if (firstLoad && snap.active) {
+    if (firstLoad && snap.active && CONTROL) {
       ui.active = true;
       // Active at the first load means a fresh launch: the start screen, unless a hotkey needs fixing.
       ui.view = snap.hotkeys_ok ? 'start' : 'settings';
     }
     return refresh();
   }
+  ui.layout = snap.layout;
   draw();
+  if (CONTROL) emit('changed').catch(console.error);
 }
 
 function draw() {
   if (reorder?.started) return; // the drop refreshes
-  document.body.classList.toggle('active', ui.active);
+  document.body.className = `${ROLE}${ui.layout ? ' layout' : ''}`;
   document.documentElement.style.setProperty('--opacity', ui.snap.settings.opacity / 100);
-  document.documentElement.style.setProperty('--active-opacity', ui.snap.settings.active_opacity / 100);
-  const view = ui.active ? views[ui.view] : inactive;
+  const view = CONTROL ? views[ui.view] : ROLE === 'tasks' ? tasksOverlay : meetingOverlay;
   root.replaceChildren(...view().filter(Boolean), ...[moveMenu()].filter(Boolean));
   const opened = root.querySelector('.menu button');
   if (opened && !root.querySelector('.menu').contains(document.activeElement)) opened.focus();
   for (const el of root.querySelectorAll('.subs')) el.scrollTop = el.scrollHeight;
   const focus = root.querySelector('[data-focus]');
-  if (ui.active && focus && !ui.moveMenu) focus.focus();
+  if (CONTROL && ui.active && focus && !ui.moveMenu) focus.focus();
+  if (ROLE === 'meeting') wantMeetingWindow(meeting.status.running || !!pauseCard());
+}
+
+// The meeting window shows only while it has something on it.
+let meetingShown = null;
+function wantMeetingWindow(show) {
+  if (show === meetingShown) return;
+  meetingShown = show;
+  invoke('meeting_window', { show }).catch(console.error);
 }
 
 function go(view) {
@@ -182,7 +196,7 @@ function draggable(target, e) {
   return e.offsetX <= target.clientWidth && e.offsetY <= target.clientHeight;
 }
 root.addEventListener('mousedown', (e) => {
-  if (!ui.active || e.button !== 0 || e.detail > 1 || !draggable(e.target, e)) return;
+  if (e.button !== 0 || e.detail > 1 || (CONTROL ? !draggable(e.target, e) : !ui.layout)) return;
   e.preventDefault();
   window.__TAURI__.window.getCurrentWindow().startDragging().catch(console.error);
 });
@@ -191,7 +205,7 @@ root.addEventListener('mousedown', (e) => {
 // click on the title still opens the task. Redraws wait until the drop: they would replace the rows.
 root.addEventListener('mousedown', (e) => {
   const row = e.target.closest('.task.open');
-  if (!ui.active || e.button !== 0 || !row || e.target.closest('select, input, textarea, .acts')) return;
+  if (!CONTROL || e.button !== 0 || !row || e.target.closest('select, input, textarea, .acts')) return;
   reorder = { row, startY: e.clientY, grab: e.clientY - row.getBoundingClientRect().top, started: false };
 });
 document.addEventListener('mousemove', (e) => {
@@ -276,22 +290,30 @@ function meetingNote() {
   return s.note && h(`span.grow.clip${s.error ? '.bad' : '.muted'}`, { title: s.note }, s.note);
 }
 
-function inactive() {
-  if (meeting.status.running || pauseCard()) {
-    return [
-      meeting.status.running ? subtitles(pauseCard() ? 3 : 6) : h('span.grow'),
-      pauseCard(),
-      h('div.row', {}, meetingNote() || h('span.grow'), h('span.dim', {}, `${hotkeyLabel(ui.snap.settings.toggle_hotkey)}: керування`)),
-    ];
+// In layout mode the see-through windows say how to move them.
+const layoutHint = () => ui.layout && h('div.hint', {}, 'Тягни, щоб перемістити. Краї змінюють розмір.');
+
+function meetingOverlay() {
+  if (!meeting.status.running && !pauseCard()) {
+    return [h('b', {}, 'Вікно мітингу'), h('span.muted.grow', {}, 'Тут будуть субтитри й фраза в режимі паузи.'), layoutHint()];
   }
+  return [
+    meeting.status.running ? subtitles(pauseCard() ? 3 : 20) : h('span.grow'),
+    pauseCard(),
+    h('div.row', {}, meetingNote() || h('span.grow'), h('span.dim', {}, `${hotkeyLabel(ui.snap.settings.toggle_hotkey)}: керування`)),
+    layoutHint(),
+  ];
+}
+
+function tasksOverlay() {
   const tasks = ui.snap.today_tasks;
   const open = tasks.filter((t) => !t.done);
   return [
     h('div.row', {}, h('b.grow', {}, `Сьогодні · ${tasks.length - open.length} з ${tasks.length} готово`),
       h('span.muted', {}, dayShort(ui.snap.today))),
-    h('div.scroll', {}, open.slice(0, 8).map((t) =>
+    h('div.scroll', {}, open.map((t) =>
       h('div.row', {}, h(`span.dot${t.started ? '' : '.idle'}`), h('span.grow.clip', {}, t.title), h('span.muted', {}, projectLabel(t.project_id))))),
-    h('div.muted', {}, `${hotkeyLabel(ui.snap.settings.toggle_hotkey)}, щоб активувати. Мишка проходить крізь вікно.`),
+    layoutHint() || h('div.muted', {}, `${hotkeyLabel(ui.snap.settings.toggle_hotkey)}: керування. Мишка проходить крізь вікно.`),
   ];
 }
 
@@ -557,19 +579,6 @@ async function work(command, busyText) {
   draw();
 }
 
-function workButtons() {
-  const apps = ui.snap.settings.work_apps;
-  if (!apps.length) {
-    return h('div.row', {}, h('button.ghost', { onclick: () => go('settings') }, '+ Робочі програми, що відкриваються разом'));
-  }
-  return h('div.row', {},
-    h('button.primary', { onclick: () => work('start_work', 'Відкриваю…'), disabled: !!ui.work, title: apps.map((a) => a.name).join(', ') },
-      ui.work === 'Відкриваю…' ? 'Відкриваю…' : '▶ Почати роботу'),
-    h('button', { onclick: () => work('finish_work', 'Закриваю…'), disabled: !!ui.work, title: `Закрити: ${apps.map((a) => a.name).join(', ')}` },
-      ui.work === 'Закриваю…' ? 'Закриваю…' : '■ Завершити роботу'));
-}
-
-const inactiveSizeLabel = (pct) => `Розмір неактивного вікна: ${pct}% від активного`;
 
 // Settings: start with Windows, and the work apps. `ui.openApps`: apps with a window open, to pick from.
 // The saved folder links, loaded on each visit to the settings.
@@ -680,6 +689,9 @@ const aiButton = (onclick, text = 'AI') => h('button.ai', {
   title: 'AI складе заголовок і короткий опис та підбере проєкт',
 }, icon('spark'), ui.aiBusy ? 'Складаю…' : text);
 
+// The report's steps, in order.
+const STEPS = ['Проєкти', 'Що зроблено', 'Завершити'];
+
 const views = {
   tasks() {
     const tabs = ui.snap.tabs.map((t) => {
@@ -703,7 +715,6 @@ const views = {
       header(),
       h('div.days', {}, tabs),
       planBanner(),
-      workButtons(),
       h('div.scroll', {}, ui.snap.tasks.map(taskRow), !ui.snap.tasks.length && h('span.muted', {}, 'Тут поки нічого немає.')),
       h('div.row.add', {}, h('div.grow', {}, input), aiButton(() => openAi(input.value))),
       h('span.dim', {}, `${hotkeyLabel(ui.snap.settings.quick_hotkey)}: задача з буфера.`),
@@ -815,7 +826,10 @@ const views = {
     const day = ui.reportDay ?? ui.snap.today;
     const body = h('div.scroll', {}, h('span.muted', {}, 'Завантаження…'));
     const generate = h('button', {}, 'Скласти');
-    const copyAll = h('button.primary', {}, 'Копіювати все');
+    const copyAll = h('button', {}, 'Копіювати все');
+    const stepper = h('div.steps');
+    const actions = h('div.row');
+    ui.reportStep ??= 1;
     let rows = [];
     let unassigned = [];
     let memos = {};
@@ -831,13 +845,51 @@ const views = {
       ];
       generate.textContent = list.some(({ task }) => memos[task.id]) ? 'Перегенерувати' : 'Скласти';
       generate.disabled = copyAll.disabled = !list.length;
+      const step = ui.reportStep;
+      stepper.replaceChildren(...STEPS.map((name, i) => h(`button.step${step === i + 1 ? '.on' : ''}`, {
+        onclick: () => { ui.reportStep = i + 1; paint(); },
+      }, h('span.num', {}, String(i + 1)), name)));
+      const next = (text) => h('button.primary', { onclick: () => { ui.reportStep = step + 1; paint(); } }, text);
+      const left = unassigned.length;
       // Parts left out are false, which replaceChildren would show as the word.
-      body.replaceChildren(...[
-        list.length > 0 && h('span.muted', {}, 'Задачі: що зроблено, коротко для клієнта'),
-        ...list.map(taskCard),
-        !list.length && h('span.muted', {}, 'За цей день немає розпочатих чи закритих задач.'),
-        folders.length > 0 && h('span.muted', {}, 'Папки Claude Code: з якого проєкту брати роботу для задач. Вибір запам\'ятовується.'),
-        ...folders.map(folderCard)].filter(Boolean));
+      const parts = {
+        1: [
+          h('span.muted', {}, 'Папки, де за день працював Claude Code: до якого проєкту вони належать. Вибір запам\'ятовується.'),
+          ...folders.map(folderCard),
+          !folders.length && h('span.muted', {}, 'За цей день у Claude Code нічого не було.'),
+        ],
+        2: [
+          h('span.muted', {}, 'Що зроблено по задачах, коротко для клієнта. Текст можна правити.'),
+          ...list.map(taskCard),
+          !list.length && h('span.muted', {}, 'За цей день немає розпочатих чи закритих задач.'),
+        ],
+        3: [finishCard(list)],
+      };
+      body.replaceChildren(...parts[step].filter(Boolean));
+      actions.replaceChildren(...{
+        1: [h(`span.grow.${left ? 'bad' : 'dim'}`, {}, left ? `Без проєкту: ${plural(left, 'папка', 'папки', 'папок')}` : ''),
+          next('Далі: що зроблено')],
+        2: [h('span.grow'), generate, copyAll, next('Далі')],
+        3: [],
+      }[step]);
+    };
+    // The last step: the day in numbers, then the work apps close and the window steps aside.
+    const finishCard = (list) => {
+      const done = list.filter(({ task }) => task.done).length;
+      const apps = ui.snap.settings.work_apps;
+      const finish = h('button.primary', { disabled: !!ui.work }, ui.work || '■ Завершити роботу');
+      finish.onclick = async () => {
+        if (apps.length) await work('finish_work', 'Закриваю…');
+        ui.reportStep = 1;
+        go('tasks');
+        invoke('deactivate').catch(console.error);
+      };
+      return h('div.col', { style: 'gap:10px' },
+        h('span', {}, `Готово: ${done}, в роботі: ${list.length - done}.`),
+        h('span.muted', {}, apps.length
+          ? `Закриються робочі програми: ${apps.map((a) => a.name).join(', ')}.`
+          : 'Робочих програм не налаштовано: вікно просто сховається.'),
+        h('div.row', {}, finish));
     };
     // Work done in the project's folders: Claude Code requests, active time, commits.
     const workLine = (work) => {
@@ -906,8 +958,9 @@ const views = {
         h('h1', {}, `Звіт: ${dayLong(day)}`),
         h('button.ghost', { onclick: shift(1), disabled: day >= ui.snap.today, ariaLabel: 'Наступний день' }, '›'),
         h('span.grow')),
+      stepper,
       body,
-      h('div.row', {}, h('span.muted.grow', {}, 'Текст можна правити.'), generate, copyAll),
+      actions,
     ];
   },
 
@@ -994,17 +1047,16 @@ const views = {
           h('div.row', {}, h('label.col.grow', {}, 'Активувати вікно', hotkey('toggle_hotkey')),
             h('label.col.grow', {}, 'Задача з буфера', hotkey('quick_hotkey')),
             h('label.col.grow', {}, 'Пауза на мітингу (тримати)', hotkey('pause_hotkey')))),
-        section('Вікно', null,
-          h('div.row', {}, h('label.col.grow', {}, 'Непрозорість неактивного вікна', slider('opacity', '--opacity')),
-            h('label.col.grow', {}, 'Непрозорість активного вікна', slider('active_opacity', '--active-opacity'))),
-          h('label.col', {}, inactiveSizeLabel(s.inactive_scale), h('input', {
-            type: 'range', min: 30, max: 100, step: 5, value: s.inactive_scale,
-            oninput: (e) => (e.target.parentElement.firstChild.textContent = inactiveSizeLabel(Number(e.target.value))),
-            onchange: (e) => { s.inactive_scale = Number(e.target.value); save(); },
-          }), h('span.dim', {}, 'Розмір активного вікна змінюється перетягуванням його країв.')),
+        section('Вікна', 'Задачі на сьогодні й субтитри мітингу висять поверх усього, напівпрозорі, і мишка проходить крізь них. ' +
+          'Це вікно керування змінює розмір перетягуванням країв.',
+          h('label.col', {}, 'Непрозорість вікон задач і мітингу', slider('opacity', '--opacity')),
+          h('div.row', {},
+            h(`button${ui.layout ? '.primary' : ''}`, { onclick: () => call('set_layout', { on: !ui.layout }).catch(console.error) },
+              ui.layout ? 'Готово' : 'Змінити розмір і місце вікон задач і мітингу'),
+            ui.layout && h('span.dim.grow', {}, 'Тягни вікна мишкою, краї змінюють розмір.')),
           h('label.row', {}, h('input', { type: 'checkbox', checked: s.show_in_capture,
             onchange: (e) => { s.show_in_capture = e.target.checked; save(); } }),
-            'Показувати вікно під час демонстрації екрана')),
+            'Показувати вікна Sidekick під час демонстрації екрана')),
         section('Запуск і робочі програми', '«Почати роботу» відкриває ці програми, «Завершити роботу» закриває.',
           workAppsSettings(s, save)),
         section('Мітинги', 'Субтитри EN → UA і режим паузи UA → EN.',
@@ -1052,7 +1104,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 // Only views that show subtitles are redrawn: elsewhere a redraw would drop what is being typed.
-const showsSubtitles = () => !ui.active || ui.view === 'meeting';
+const showsSubtitles = () => (CONTROL ? ui.view === 'meeting' : ROLE === 'meeting');
 
 listen('subtitle', ({ payload }) => {
   if (payload.type === 'partial') meeting.partial = { en: payload.en, uk: payload.uk };
@@ -1101,13 +1153,22 @@ listen('active', async ({ payload }) => {
     return draw();
   }
   if (payload.view) ui.view = payload.view;
-  else if (payload.active && !ui.editing && ui.view !== 'quick') {
+  else if (payload.active && !ui.editing && !['quick', 'start'].includes(ui.view)) {
     ui.reportDay = null;
+    ui.reportStep = 1;
     if (ui.snap && ui.snap.plan_due) { ui.view = 'tasks'; ui.day = ui.snap.today; }
   }
   refresh().catch(console.error);
 });
 
+listen('layout', ({ payload }) => {
+  ui.layout = payload.on;
+  if (ui.snap && (!CONTROL || ui.view === 'settings')) draw();
+});
+
+// The control window changed tasks or settings: the others show it.
+if (!CONTROL) listen('changed', () => refresh().catch(console.error));
+
 // Midnight: tasks carry over and the summary changes even if nobody touches the window.
-setInterval(() => { if (!ui.active) refresh().catch(console.error); }, 60_000);
+setInterval(() => { if (!CONTROL || !ui.active) refresh().catch(console.error); }, 60_000);
 refresh().catch(console.error);

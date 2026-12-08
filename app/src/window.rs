@@ -1,7 +1,12 @@
-//! The overlay window: hidden from screen capture unless the user allows it, click-through while inactive;
-//! while active it can be moved by any empty spot and resized by its edges. Inactive, it can be smaller:
-//! `inactive_scale` percent of the active size, pinned to the screen corner it is nearest to.
-//! The saved `position` and `size` are always the active window's.
+//! Three windows, each with its own place and size, saved as `win.<label>` = "x,y,width,height":
+//! - `tasks`: today's tasks, always shown, see-through and click-through;
+//! - `control`: tasks, report, settings. Shown by the hotkey, takes the keyboard, opaque; Esc hides it.
+//!   Moved by any empty spot, resized by its edges;
+//! - `meeting`: subtitles and the pause card, see-through and click-through, shown while its page asks
+//!   (a meeting runs or a pause phrase is on screen).
+//!
+//! `tasks` and `meeting` take the mouse only in layout mode, turned on from the settings: then they can be
+//! moved and resized like the control window. All three are hidden from screen capture unless the user allows it.
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 
@@ -20,16 +25,25 @@ use windows::Win32::{
 
 use crate::App;
 
-/// Share of the screen area the window takes until the user resizes it.
-const SCREEN_SHARE: f64 = 1.0 / 8.0;
-/// Smallest size the user can resize it to, logical pixels.
-const MIN_SIZE: (f64, f64) = (420.0, 260.0);
+pub const TASKS: &str = "tasks";
+pub const CONTROL: &str = "control";
+pub const MEETING: &str = "meeting";
+pub const ALL: [&str; 3] = [TASKS, CONTROL, MEETING];
+
+/// Smallest sizes the user can resize them to, logical pixels.
+const MIN_CONTROL: (f64, f64) = (420.0, 260.0);
+const MIN_OVERLAY: (f64, f64) = (200.0, 80.0);
 
 #[derive(Default)]
 pub struct WindowState {
+    /// The control window is shown.
     pub active: AtomicBool,
     /// Window that had focus before activation, restored on deactivation.
     previous: AtomicIsize,
+    /// The see-through windows take the mouse, to be moved and resized.
+    pub layout: AtomicBool,
+    /// The meeting page has something to show.
+    meeting_wanted: AtomicBool,
 }
 
 fn hwnd(window: &WebviewWindow) -> tauri::Result<HWND> {
@@ -37,7 +51,7 @@ fn hwnd(window: &WebviewWindow) -> tauri::Result<HWND> {
 }
 
 /// Excludes the window from every kind of capture, or, if the user asked for it in the settings,
-/// lets screen sharing show it. The window must never be shown before this succeeds.
+/// lets screen sharing show it. A window must never be shown before this succeeds.
 pub fn set_capture_visible(window: &WebviewWindow, visible: bool) -> Result<(), Box<dyn std::error::Error>> {
     let h = hwnd(window)?;
     let wanted = if visible { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
@@ -52,104 +66,127 @@ pub fn set_capture_visible(window: &WebviewWindow, visible: bool) -> Result<(), 
     Ok(())
 }
 
-pub fn create(app: &AppHandle) -> Result<WebviewWindow, Box<dyn std::error::Error>> {
-    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-        .title("Sidekick")
-        .decorations(false)
-        // Resizable only while active, see `set_active`.
-        .resizable(false)
-        .maximizable(false)
-        .shadow(false)
-        .skip_taskbar(true)
-        .always_on_top(true)
-        .focused(false)
-        // Without WS_EX_NOACTIVATE from the start, show() steals the keyboard from the user's app.
-        .focusable(false)
-        .visible(false)
-        .transparent(true)
-        // No Acrylic: Windows draws it as solid grey while the window has no focus, and the
-        // overlay never has it while inactive, so the opacity setting could not show through.
-        .background_color(Color(0, 0, 0, 0))
-        .build()?;
-
-    let monitor = window.primary_monitor()?.ok_or("no monitor")?;
-    let (area, scale) = (monitor.size(), SCREEN_SHARE.sqrt());
-    let default = PhysicalSize::new(
-        (area.width as f64 * scale) as u32,
-        (area.height as f64 * scale) as u32,
-    );
-    let size = saved_size(app, area).unwrap_or(default);
-    window.set_size(size)?;
-    let corner = PhysicalPosition::new(
-        monitor.position().x + area.width as i32 - size.width as i32 - 24,
-        monitor.position().y + area.height as i32 - size.height as i32 - 72,
-    );
-    window.set_position(saved_position(app, &window).unwrap_or(corner))?;
-    if saved_size(app, area).is_none() {
-        app.state::<App>().db().set_setting("size", &format!("{},{}", size.width, size.height))?;
-    }
-    // It starts inactive; activating it brings the active size back.
-    fit_size(app, &window, false);
-
+pub fn create(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let visible = app.state::<App>().db().setting("show_in_capture").ok().flatten().as_deref() == Some("1");
-    set_capture_visible(&window, visible)?;
-    window.set_ignore_cursor_events(true)?;
-    window.show()?;
-
-    let handle = app.clone();
-    window.on_window_event(move |event| {
-        let app = handle.state::<App>();
-        match event {
-            WindowEvent::Moved(p) => {
-                // Saved as where the active window's corner is, whichever size is showing.
-                let p = if app.window.active.load(Relaxed) {
-                    *p
-                } else {
-                    match (window_for(&handle), active_size(&handle)) {
-                        (Some(w), Some(to)) => w.outer_size().map(|from| pinned(&w, *p, from, to)).unwrap_or(*p),
-                        _ => *p,
-                    }
-                };
-                let _ = app.db().set_setting("position", &format!("{},{}", p.x, p.y));
-            }
-            // Only the user resizes it, and only while active.
-            WindowEvent::Resized(s) if app.window.active.load(Relaxed) && s.width > 0 && s.height > 0 => {
-                let _ = app.db().set_setting("size", &format!("{},{}", s.width, s.height));
-            }
-            _ => {}
+    for label in ALL {
+        let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+            .title("Sidekick")
+            .decorations(false)
+            .resizable(label == CONTROL)
+            .maximizable(false)
+            .shadow(false)
+            .skip_taskbar(true)
+            .always_on_top(true)
+            .focused(false)
+            // Without WS_EX_NOACTIVATE from the start, show() steals the keyboard from the user's app.
+            .focusable(false)
+            .visible(false)
+            // The control window is opaque by its page; transparent here keeps its rounded corners.
+            .transparent(true)
+            // No Acrylic: Windows draws it as solid grey while the window has no focus, and the
+            // see-through windows never have it, so the opacity setting could not show through.
+            .background_color(Color(0, 0, 0, 0))
+            .build()?;
+        let (pos, size) = saved_rect(app, &window, label).unwrap_or_else(|| default_rect(app, &window, label));
+        window.set_size(size)?;
+        window.set_position(pos)?;
+        save_rect(app, &window);
+        let min = if label == CONTROL { MIN_CONTROL } else { MIN_OVERLAY };
+        window.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize::new(min.0, min.1))))?;
+        set_capture_visible(&window, visible)?;
+        if label != CONTROL {
+            window.set_ignore_cursor_events(true)?;
         }
-    });
-    Ok(window)
+        if label == TASKS {
+            window.show()?;
+        }
+        let (handle, w) = (app.clone(), window.clone());
+        window.on_window_event(move |event| {
+            // The see-through windows move only in layout mode, and the control window only when the user moves it.
+            if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) && w.is_visible().unwrap_or(false) {
+                save_rect(&handle, &w);
+            }
+        });
+    }
+    Ok(())
 }
 
-/// The size the user left it at, if it still fits the screen.
-fn saved_size(app: &AppHandle, area: &PhysicalSize<u32>) -> Option<PhysicalSize<u32>> {
-    let text = app.state::<App>().db().setting("size").ok()??;
-    let (w, h) = text.split_once(',')?;
-    let (w, h): (u32, u32) = (w.parse().ok()?, h.parse().ok()?);
-    (w <= area.width && h <= area.height).then_some(PhysicalSize::new(w, h))
+fn save_rect(app: &AppHandle, window: &WebviewWindow) {
+    let (Ok(p), Ok(s)) = (window.outer_position(), window.outer_size()) else { return };
+    if s.width == 0 || s.height == 0 {
+        return; // minimised
+    }
+    let key = format!("win.{}", window.label());
+    let _ = app.state::<App>().db().set_setting(&key, &format!("{},{},{},{}", p.x, p.y, s.width, s.height));
 }
 
-fn window_for(app: &AppHandle) -> Option<WebviewWindow> {
-    app.get_webview_window("main")
+fn numbers<const N: usize>(text: &str) -> Option<[i64; N]> {
+    let parts: Vec<i64> = text.split(',').map(|n| n.trim().parse().ok()).collect::<Option<_>>()?;
+    parts.try_into().ok()
 }
 
-fn active_size(app: &AppHandle) -> Option<PhysicalSize<u32>> {
-    let text = app.state::<App>().db().setting("size").ok()??;
-    let (w, h) = text.split_once(',')?;
-    Some(PhysicalSize::new(w.parse().ok()?, h.parse().ok()?))
+fn setting(app: &AppHandle, key: &str) -> Option<String> {
+    app.state::<App>().db().setting(key).ok().flatten()
 }
 
-/// Inactive size, percent of the active one.
-fn inactive_scale(app: &AppHandle) -> u32 {
-    let saved = app.state::<App>().db().setting("inactive_scale").ok().flatten();
-    saved.and_then(|s| s.parse().ok()).unwrap_or(100).clamp(30, 100)
+/// The place the user left it at, unless that spot is no longer on a monitor.
+fn saved_rect(app: &AppHandle, window: &WebviewWindow, label: &str) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
+    let [x, y, w, h] = numbers::<4>(&setting(app, &format!("win.{label}"))?)?;
+    let rect = (PhysicalPosition::new(x as i32, y as i32), PhysicalSize::new(w as u32, h as u32));
+    on_screen(window, rect).then_some(rect)
+}
+
+fn on_screen(window: &WebviewWindow, (pos, size): (PhysicalPosition<i32>, PhysicalSize<u32>)) -> bool {
+    window.available_monitors().is_ok_and(|ms| ms.iter().any(|m| {
+        let (p, s) = (m.position(), m.size());
+        size.width <= s.width && size.height <= s.height
+            && (p.x - 100..p.x + s.width as i32 - 100).contains(&pos.x)
+            && (p.y..p.y + s.height as i32 - 100).contains(&pos.y)
+    }))
+}
+
+/// First launch: the control window in the bottom right corner, the tasks above where the taskbar
+/// is, the subtitles at the bottom middle. Before there were three windows, one window had `position`
+/// and `size` (active) and `inactive_scale`: the control and tasks windows start from those.
+fn default_rect(app: &AppHandle, window: &WebviewWindow, label: &str) -> (PhysicalPosition<i32>, PhysicalSize<u32>) {
+    let monitor = window.primary_monitor().ok().flatten();
+    let (m, area) = monitor
+        .map(|m| (*m.position(), *m.size()))
+        .unwrap_or((PhysicalPosition::new(0, 0), PhysicalSize::new(1920, 1080)));
+    let share = |w: f64, h: f64| PhysicalSize::new((area.width as f64 * w) as u32, (area.height as f64 * h) as u32);
+    let corner = |s: PhysicalSize<u32>| PhysicalPosition::new(
+        m.x + area.width as i32 - s.width as i32 - 24,
+        m.y + area.height as i32 - s.height as i32 - 72,
+    );
+    let old_size = setting(app, "size").and_then(|t| numbers::<2>(&t)).map(|[w, h]| PhysicalSize::new(w as u32, h as u32));
+    let old_pos = setting(app, "position").and_then(|t| numbers::<2>(&t)).map(|[x, y]| PhysicalPosition::new(x as i32, y as i32));
+    let scale = setting(app, "inactive_scale").and_then(|s| s.parse::<u32>().ok()).unwrap_or(100).clamp(30, 100);
+    let old = |size: PhysicalSize<u32>| old_pos.map(|p| (p, size)).filter(|r| on_screen(window, *r));
+    match label {
+        CONTROL => {
+            let size = old_size.unwrap_or(share(0.35, 0.35));
+            old(size).unwrap_or((corner(size), size))
+        }
+        TASKS => {
+            let size = old_size.map(|s| PhysicalSize::new(s.width * scale / 100, s.height * scale / 100))
+                .unwrap_or(share(0.22, 0.22));
+            // The old window shrank into the corner it was nearest to.
+            match (old_size, old(size)) {
+                (Some(full), Some((p, _))) => (pinned(window, p, full, size), size),
+                _ => (corner(size), size),
+            }
+        }
+        _ => {
+            let size = share(0.42, 0.2);
+            (PhysicalPosition::new(m.x + (area.width as i32 - size.width as i32) / 2, corner(size).y), size)
+        }
+    }
 }
 
 /// Where a window at `pos` of size `from` goes when it becomes `to`: the corner nearest the
-/// screen's corner stays put, so a window in the bottom right shrinks into that corner.
+/// screen's corner stays put.
 fn pinned(window: &WebviewWindow, pos: PhysicalPosition<i32>, from: PhysicalSize<u32>, to: PhysicalSize<u32>) -> PhysicalPosition<i32> {
-    let Some(monitor) = window.current_monitor().ok().flatten() else { return pos };
+    let Some(monitor) = window.primary_monitor().ok().flatten() else { return pos };
     let (m, area) = (monitor.position(), monitor.size());
     let right = pos.x + from.width as i32 / 2 > m.x + area.width as i32 / 2;
     let bottom = pos.y + from.height as i32 / 2 > m.y + area.height as i32 / 2;
@@ -159,65 +196,79 @@ fn pinned(window: &WebviewWindow, pos: PhysicalPosition<i32>, from: PhysicalSize
     )
 }
 
-/// Gives the window its active or inactive size.
-fn fit_size(app: &AppHandle, window: &WebviewWindow, active: bool) {
-    let Some(full) = active_size(app) else { return };
-    let target = if active {
-        full
-    } else {
-        let scale = inactive_scale(app);
-        PhysicalSize::new((full.width * scale / 100).max(200), (full.height * scale / 100).max(120))
-    };
-    let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else { return };
-    // The smallest size the user may drag it to applies only while active.
-    let _ = window.set_min_size(active.then_some(tauri::Size::Logical(tauri::LogicalSize::new(MIN_SIZE.0, MIN_SIZE.1))));
-    if size != target {
-        let to = pinned(window, pos, size, target);
-        let _ = window.set_size(target);
-        let _ = window.set_position(to);
-    }
-}
-
-/// The saved position, unless that monitor is no longer there.
-fn saved_position(app: &AppHandle, window: &WebviewWindow) -> Option<PhysicalPosition<i32>> {
-    let text = app.state::<App>().db().setting("position").ok()??;
-    let (x, y) = text.split_once(',')?;
-    let (x, y): (i32, i32) = (x.parse().ok()?, y.parse().ok()?);
-    let visible = window.available_monitors().ok()?.iter().any(|m| {
-        let (p, s) = (m.position(), m.size());
-        (p.x - 100..p.x + s.width as i32 - 100).contains(&x) && (p.y..p.y + s.height as i32 - 100).contains(&y)
-    });
-    visible.then_some(PhysicalPosition::new(x, y))
+/// At launch the control window opens: marked before the pages load, so its page opens on the
+/// start screen (an event sent now would come before the page listens). `set_active` then shows it.
+pub fn open_at_launch(app: &AppHandle) {
+    let state = app.state::<App>();
+    let previous = unsafe { GetForegroundWindow() };
+    state.window.previous.store(previous.0 as isize, Relaxed);
+    state.window.active.store(true, Relaxed);
 }
 
 pub fn is_active(app: &AppHandle) -> bool {
     app.state::<App>().window.active.load(Relaxed)
 }
 
-/// `view` tells the page what to open; None keeps what was there.
+/// Shows the control window and gives it the keyboard, or hides it.
+/// `view` tells its page what to open; None keeps what was there.
 pub fn set_active(app: &AppHandle, active: bool, view: Option<&str>) {
-    let Some(window) = app.get_webview_window("main") else { return };
+    let Some(window) = app.get_webview_window(CONTROL) else { return };
     let state = app.state::<App>();
     let was_active = state.window.active.swap(active, Relaxed);
-    if active && !was_active {
-        let previous = unsafe { GetForegroundWindow() };
-        state.window.previous.store(previous.0 as isize, Relaxed);
-    }
-    let _ = window.set_ignore_cursor_events(!active);
-    let _ = window.set_focusable(active);
-    let _ = window.set_resizable(active);
-    if active != was_active {
-        fit_size(app, &window, active);
-    }
     if active {
+        if !was_active {
+            let previous = unsafe { GetForegroundWindow() };
+            state.window.previous.store(previous.0 as isize, Relaxed);
+        }
+        let _ = window.set_focusable(true);
+        let _ = window.show();
         let _ = window.set_focus();
     } else if was_active {
         // Give the keyboard back only if we still have it: the user may have clicked elsewhere.
         let ours = hwnd(&window).is_ok_and(|h| unsafe { GetForegroundWindow() } == h);
         let previous = state.window.previous.swap(0, Relaxed);
+        let _ = window.hide();
+        let _ = window.set_focusable(false);
         if ours && previous != 0 {
             let _ = unsafe { SetForegroundWindow(HWND(previous as _)) };
         }
+        // Layout mode is set up from the control window: it ends with it.
+        set_layout(app, false);
     }
-    let _ = window.emit("active", serde_json::json!({ "active": active, "view": view }));
+    let _ = app.emit_to(CONTROL, "active", serde_json::json!({ "active": active, "view": view }));
+}
+
+/// Layout mode: the see-through windows take the mouse, can be moved and resized, and the meeting
+/// window shows even without a meeting so it can be placed.
+pub fn set_layout(app: &AppHandle, on: bool) {
+    let state = app.state::<App>();
+    if state.window.layout.swap(on, Relaxed) == on {
+        return;
+    }
+    for label in [TASKS, MEETING] {
+        if let Some(w) = app.get_webview_window(label) {
+            let _ = w.set_ignore_cursor_events(!on);
+            let _ = w.set_resizable(on);
+        }
+    }
+    show_meeting(app);
+    let _ = app.emit("layout", serde_json::json!({ "on": on }));
+}
+
+pub fn layout(app: &AppHandle) -> bool {
+    app.state::<App>().window.layout.load(Relaxed)
+}
+
+/// The meeting page says whether it has something to show.
+pub fn want_meeting(app: &AppHandle, wanted: bool) {
+    app.state::<App>().window.meeting_wanted.store(wanted, Relaxed);
+    show_meeting(app);
+}
+
+fn show_meeting(app: &AppHandle) {
+    let Some(w) = app.get_webview_window(MEETING) else { return };
+    let state = app.state::<App>();
+    let shown = state.window.meeting_wanted.load(Relaxed) || state.window.layout.load(Relaxed);
+    // show() does not take the keyboard: the window is not focusable.
+    let _ = if shown { w.show() } else { w.hide() };
 }

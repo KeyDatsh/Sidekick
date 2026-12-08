@@ -1,5 +1,5 @@
 * { box-sizing: border-box; }
-:root { --accent: #60cdff; --on-accent: #002a3a; --muted: #c5c5c5; --dim: #8a8d94; --bad: #ff99a4; --opacity: .62; --active-opacity: .96; }
+:root { --accent: #60cdff; --on-accent: #002a3a; --muted: #c5c5c5; --dim: #8a8d94; --bad: #ff99a4; --opacity: .62; }
 html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
 body { font: 13px 'Segoe UI Variable', 'Segoe UI', sans-serif; color: #fff; }
 button, input, textarea, select { font: inherit; color: inherit; }
@@ -25,7 +25,9 @@ input[type=checkbox] { width: auto; margin: 0; accent-color: var(--accent); }
 
 .panel { height: 100%; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; border-radius: 8px;
   border: 1px solid rgba(255,255,255,.1); background: rgba(32,32,32,var(--opacity)); }
-.active .panel { background: rgba(32,32,32,var(--active-opacity)); }
+.control .panel { background: #202020; }
+.layout .panel { border: 2px dashed var(--accent); cursor: move; }
+.hint { color: var(--accent); font-size: 11px; }
 .row { display: flex; align-items: center; gap: 8px; }
 .wrap { flex-wrap: wrap; }
 .grow { flex: 1; min-width: 0; }
@@ -87,6 +89,11 @@ button.icon.on { background: rgba(255,255,255,.08); color: #fff; }
 .choice.on { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--accent); flex: none; }
 .dot.idle { background: rgba(255,255,255,.25); }
+.steps { display: flex; gap: 6px; }
+.steps button { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 12px; color: var(--muted); background: rgba(255,255,255,.04); }
+.steps button.on { color: #fff; background: rgba(255,255,255,.1); }
+.steps .num { width: 18px; height: 18px; border-radius: 9px; display: grid; place-items: center; font-size: 11px; background: rgba(255,255,255,.1); }
+.steps button.on .num { background: var(--accent); color: #000; }
 .card { padding: 8px 10px; border-radius: 6px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.06);
   display: flex; flex-direction: column; gap: 6px; }
 .step { width: 24px; height: 24px; padding: 0; }

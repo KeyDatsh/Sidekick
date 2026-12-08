@@ -18,7 +18,7 @@ use windows::{
         Storage::Packaging::Appx::GetApplicationUserModelId,
         System::{
             Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS},
-            Registry::{RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ},
+            Registry::{RegDeleteKeyValueW, RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ},
             Threading::{
                 OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32,
                 PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
@@ -33,8 +33,11 @@ use windows::{
 
 /// Passed by Windows when Sidekick starts with it.
 pub const AUTOSTART_FLAG: &str = "--autostart";
+/// Where Sidekick used to start from: Windows starts these last, after a delay of several seconds.
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "Sidekick";
+/// The Task Scheduler task that starts it at logon, before the Run key's apps.
+const TASK: &str = "Sidekick";
 /// How long apps get to close on their own before they are ended.
 const CLOSE_GRACE: Duration = Duration::from_secs(5);
 
@@ -63,38 +66,95 @@ fn file_name(path: &str) -> String {
 }
 
 // Starting with Windows
+//
+// A logon task in Task Scheduler: it starts as soon as the user logs on, not after the Run key's
+// delay, and at normal priority (a task's default is below normal). Before the taskbar is there the
+// tray icon waits for it (the tray library adds it on TaskbarCreated).
 
-pub fn autostart() -> bool {
+/// Known after the first check: asking schtasks takes a moment and the settings are read often.
+static AUTOSTART: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
+fn run_key_set() -> bool {
     unsafe {
         RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(RUN_KEY), &HSTRING::from(RUN_VALUE), RRF_RT_REG_SZ, None, None, None)
             == ERROR_SUCCESS
     }
 }
 
-pub fn set_autostart(on: bool) -> Result<(), String> {
-    let error = unsafe {
-        if on {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let command = format!("\"{}\" {AUTOSTART_FLAG}", exe.display());
-            let data: Vec<u16> = command.encode_utf16().chain([0]).collect();
-            RegSetKeyValueW(
-                HKEY_CURRENT_USER,
-                &HSTRING::from(RUN_KEY),
-                &HSTRING::from(RUN_VALUE),
-                REG_SZ.0,
-                Some(data.as_ptr().cast()),
-                (data.len() * 2) as u32,
-            )
-        } else if autostart() {
-            RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(RUN_KEY), &HSTRING::from(RUN_VALUE))
-        } else {
-            ERROR_SUCCESS
-        }
-    };
-    if error != ERROR_SUCCESS {
-        return Err(format!("Не вдалося змінити автозапуск: {}", windows::core::Error::from(error.to_hresult()).message()));
+fn schtasks(args: &[&str]) -> Result<(), String> {
+    let out = Command::new("schtasks.exe").args(args).creation_flags(CREATE_NO_WINDOW).output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(());
     }
+    // schtasks writes in the console's code page: show what is readable.
+    Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+}
+
+pub fn autostart() -> bool {
+    let mut known = AUTOSTART.lock().unwrap_or_else(|e| e.into_inner());
+    *known.get_or_insert_with(|| schtasks(&["/Query", "/TN", TASK]).is_ok() || run_key_set())
+}
+
+fn xml_text(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn task_xml(exe: &Path) -> String {
+    let user = format!("{}\\{}", std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").unwrap_or_default());
+    let user = xml_text(user.trim_start_matches('\\'));
+    format!(r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Starts Sidekick when you log on.</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{}</Command><Arguments>{AUTOSTART_FLAG}</Arguments></Exec></Actions>
+</Task>
+"#, xml_text(&exe.display().to_string()))
+}
+
+pub fn set_autostart(on: bool) -> Result<(), String> {
+    let result = if on {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let file = std::env::temp_dir().join("sidekick-task.xml");
+        // schtasks reads the file as UTF-16, with its byte order mark.
+        let bytes: Vec<u8> = [0xFF, 0xFE].into_iter()
+            .chain(task_xml(&exe).encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        std::fs::write(&file, bytes).map_err(|e| e.to_string())?;
+        let done = schtasks(&["/Create", "/TN", TASK, "/XML", &file.display().to_string(), "/F"]);
+        let _ = std::fs::remove_file(&file);
+        done
+    } else if schtasks(&["/Query", "/TN", TASK]).is_ok() {
+        schtasks(&["/Delete", "/TN", TASK, "/F"])
+    } else {
+        Ok(())
+    };
+    result.map_err(|e| format!("Не вдалося змінити автозапуск: {e}"))?;
+    // The task replaces the old Run entry: two would start it twice.
+    if run_key_set() {
+        let error = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(RUN_KEY), &HSTRING::from(RUN_VALUE)) };
+        if error != ERROR_SUCCESS {
+            return Err(format!("Не вдалося змінити автозапуск: {}", windows::core::Error::from(error.to_hresult()).message()));
+        }
+    }
+    *AUTOSTART.lock().unwrap_or_else(|e| e.into_inner()) = Some(on);
     Ok(())
+}
+
+/// Moves autostart from the Run key, where earlier versions put it, to the logon task.
+pub fn move_autostart() {
+    if run_key_set() {
+        if let Err(e) = set_autostart(true) {
+            eprintln!("{e}");
+        }
+    }
 }
 
 // Processes and windows
