@@ -1139,6 +1139,10 @@ const views = {
               value: s.briefing_time, placeholder: 'e.g. 09:00, empty: never', style: 'width:180px',
               onchange: (e) => { s.briefing_time = e.target.value.trim(); save(); },
             })),
+            h('label.col', { title: 'Sidekick asks first: say yes to close the work apps and go off duty' }, 'Offer to shut down at', h('input', {
+              value: s.shutdown_time, placeholder: 'e.g. 18:00, empty: never', style: 'width:180px',
+              onchange: (e) => { s.shutdown_time = e.target.value.trim(); save(); },
+            })),
             h('span.grow'),
             h('button.ghost', { onclick: act(async () => { await call('update_work_items'); toast('Work items updated', true); }) }, 'Update work items now'))),
         section('Calendar', 'Private iCal links, one per line. Google: calendar settings → “Secret address in iCal format”. ' +

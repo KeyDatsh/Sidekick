@@ -48,6 +48,7 @@ pub fn start(handle: AppHandle) {
             }
             scheduled_report(&handle, &app);
             scheduled_briefing(&handle, &app);
+            scheduled_shutdown(&handle, &app);
             weekly_export(&app);
         }
     });
@@ -209,8 +210,38 @@ fn scheduled_briefing(handle: &AppHandle, app: &App) {
 }
 
 fn briefing_due(now: NaiveDateTime, at: chrono::NaiveTime, last: &str) -> bool {
-    let late = at.max(chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap_or(at));
-    !matches!(now.weekday(), Weekday::Sat | Weekday::Sun) && now.time() >= at && now.time() < late && last != iso(now.date())
+    workday_due(now, at, chrono::NaiveTime::from_hms_opt(12, 0, 0), last)
+}
+
+/// On a work day, from `at` until `until` (None: the end of the day), unless done today already.
+fn workday_due(now: NaiveDateTime, at: chrono::NaiveTime, until: Option<chrono::NaiveTime>, last: &str) -> bool {
+    let before_end = until.is_none_or(|u| now.time() < u.max(at));
+    !matches!(now.weekday(), Weekday::Sat | Weekday::Sun) && now.time() >= at && before_end && last != iso(now.date())
+}
+
+/// At the shutdown time on work days, once a day: Sidekick asks, and on "yes" runs the Shutdown
+/// protocol (it closes the work apps, so never without asking). No answer is no.
+fn scheduled_shutdown(handle: &AppHandle, app: &App) {
+    let at = app.db().setting("shutdown_time").ok().flatten().unwrap_or_default();
+    let Ok(at) = chrono::NaiveTime::parse_from_str(at.trim(), "%H:%M") else { return };
+    let now = Local::now().naive_local();
+    let last = app.db().setting("shutdown_last").ok().flatten().unwrap_or_default();
+    if !workday_due(now, at, None, &last) {
+        return;
+    }
+    let _ = app.db().set_setting("shutdown_last", &iso(now.date()));
+    if crate::protocols::mode(app).mode == "off" {
+        return;
+    }
+    let handle = handle.clone();
+    std::thread::spawn(move || {
+        agent::wait_idle(&handle, std::time::Duration::from_secs(300));
+        if agent::confirm(&handle, "shut down for the day: close the work apps and go off duty") {
+            if let Err(e) = crate::protocols::start(&handle, "shutdown") {
+                agent::announce(&handle, &e);
+            }
+        }
+    });
 }
 
 fn weekly_export(app: &App) {
@@ -244,6 +275,10 @@ mod tests {
         assert!(!briefing_due(t("2026-12-22 11:30"), nine, "2026-12-22"));
         assert!(!briefing_due(t("2026-12-22 12:00"), nine, ""));
         assert!(!briefing_due(t("2026-12-26 09:30"), nine, ""));
+        // The shutdown asks any time after its hour, once.
+        let six = chrono::NaiveTime::from_hms_opt(18, 0, 0).unwrap();
+        assert!(workday_due(t("2026-12-22 23:10"), six, None, "2026-12-21"));
+        assert!(!workday_due(t("2026-12-22 17:59"), six, None, ""));
     }
 
     fn t(s: &str) -> NaiveDateTime {

@@ -123,6 +123,8 @@ struct Settings {
     sound_cues: bool,
     /// When the morning briefing runs by itself on work days, HH:MM; empty: never.
     briefing_time: String,
+    /// When Sidekick offers to shut down for the day on work days, HH:MM; empty: never.
+    shutdown_time: String,
 }
 
 impl Settings {
@@ -153,6 +155,7 @@ impl Settings {
             voice_effect: get("voice_effect", "40").parse().unwrap_or(40),
             sound_cues: get("sound_cues", "1") == "1",
             briefing_time: get("briefing_time", ""),
+            shutdown_time: get("shutdown_time", ""),
         }
     }
 
@@ -687,6 +690,12 @@ fn set_mode(handle: AppHandle, mode: String) -> Cmd<()> {
     protocols::set_mode(&handle, &mode)
 }
 
+/// The Stop button: the request under way, the protocol running and the voice all stop.
+#[tauri::command]
+fn stop_all(handle: AppHandle) {
+    agent::stop_all(&handle);
+}
+
 #[tauri::command]
 fn run_protocol(handle: AppHandle, id: String) -> Cmd<()> {
     protocols::start(&handle, &id).map(|_| ())
@@ -786,6 +795,11 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Cmd<
         return Err(format!("Briefing time must look like 09:00, not “{briefing_time}”"));
     }
     db.set_setting("briefing_time", briefing_time).map_err(err)?;
+    let shutdown_time = settings.shutdown_time.trim();
+    if !shutdown_time.is_empty() && chrono::NaiveTime::parse_from_str(shutdown_time, "%H:%M").is_err() {
+        return Err(format!("Shutdown time must look like 18:00, not “{shutdown_time}”"));
+    }
+    db.set_setting("shutdown_time", shutdown_time).map_err(err)?;
     db.set_setting("sound_cues", if settings.sound_cues { "1" } else { "0" }).map_err(err)?;
     cues::set_enabled(settings.sound_cues);
     db.set_setting("calendar_urls", settings.calendar_urls.trim()).map_err(err)?;
@@ -952,7 +966,7 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             snapshot, plan_seen, add_project, archive_project, add_task, update_task, move_task, set_done,
-            set_started, reorder_tasks, delete_task, open_apps, start_work, finish_work, clipboard_draft, copy_text, report, assign_folder, folder_links, forget_folder, generate_report, ai_task, save_task_memo, ask_assistant, new_conversation, stop_speaking, answer_assistant, test_voice, add_note, delete_note, cancel_reminder, chats_status, request_chats_export, calendar_day, update_work_items, deck_status, set_mode, run_protocol,
+            set_started, reorder_tasks, delete_task, open_apps, start_work, finish_work, clipboard_draft, copy_text, report, assign_folder, folder_links, forget_folder, generate_report, ai_task, save_task_memo, ask_assistant, new_conversation, stop_speaking, answer_assistant, test_voice, add_note, delete_note, cancel_reminder, chats_status, request_chats_export, calendar_day, update_work_items, deck_status, set_mode, run_protocol, stop_all,
             claude_auth_source, start_claude_login, finish_claude_login, cancel_claude_login, set_api_key, save_settings, start_meeting, stop_meeting, audio_devices, deactivate, set_layout, meeting_window, quit
         ])
         .setup(|app| {

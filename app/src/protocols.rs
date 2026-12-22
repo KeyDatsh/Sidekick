@@ -56,9 +56,23 @@ pub struct Run {
     pub steps: Vec<Step>,
     pub running: bool,
     pub failed: bool,
+    /// The user said "stop".
+    pub stopped: bool,
 }
 
 static RUN: Mutex<Option<Run>> = Mutex::new(None);
+/// The user said "stop": the protocol ends before its next step.
+static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const CANCELLED: &str = "Protocol stopped.";
+
+/// Stops the protocol running, if one is. False: none was.
+pub fn cancel() -> bool {
+    let running = current().is_some_and(|r| r.running);
+    if running {
+        CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    running
+}
 
 pub fn current() -> Option<Run> {
     RUN.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -172,7 +186,9 @@ pub fn start(handle: &AppHandle, id: &str) -> Result<&'static str, String> {
             steps: steps.iter().map(|s| Step { label: (*s).to_owned(), state: "pending".into(), note: String::new() }).collect(),
             running: true,
             failed: false,
+            stopped: false,
         });
+        CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
     }
     let handle = handle.clone();
     let id = id.to_owned();
@@ -180,7 +196,12 @@ pub fn start(handle: &AppHandle, id: &str) -> Result<&'static str, String> {
         let result = run(&handle, &id);
         update(&handle, |r| {
             r.running = false;
-            if let Err(e) = &result {
+            if result.as_ref().is_err_and(|e| e == CANCELLED) {
+                r.stopped = true;
+                if let Some(s) = r.steps.iter_mut().find(|s| s.state == "running") {
+                    s.state = "stopped".into();
+                }
+            } else if let Err(e) = &result {
                 r.failed = true;
                 if let Some(s) = r.steps.iter_mut().find(|s| s.state == "running") {
                     s.state = "failed".into();
@@ -190,6 +211,7 @@ pub fn start(handle: &AppHandle, id: &str) -> Result<&'static str, String> {
         });
         match result {
             Ok(()) => crate::cues::play(crate::cues::Cue::Done),
+            Err(e) if e == CANCELLED => agent::announce(&handle, &e),
             Err(e) => {
                 crate::cues::play(crate::cues::Cue::Error);
                 agent::announce(&handle, &e);
@@ -202,12 +224,18 @@ pub fn start(handle: &AppHandle, id: &str) -> Result<&'static str, String> {
 
 /// Marks step `i` running, runs `f`, marks it done with its note.
 fn step(handle: &AppHandle, i: usize, f: impl FnOnce() -> Result<String, String>) -> Result<(), String> {
+    if CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(CANCELLED.into());
+    }
     update(handle, |r| {
         if let Some(s) = r.steps.get_mut(i) {
             s.state = "running".into();
         }
     });
     let note = f()?;
+    if CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(CANCELLED.into());
+    }
     update(handle, |r| {
         if let Some(s) = r.steps.get_mut(i) {
             s.state = "done".into();
@@ -224,6 +252,9 @@ fn ask(handle: &AppHandle, request: &str, shown: &str) -> Result<String, String>
     let started = Instant::now();
     // The request shows as busy at once; wait until it is answered.
     while agent::view(handle).busy || agent::view(handle).confirm.is_some() {
+        if CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(CANCELLED.into());
+        }
         if started.elapsed() > Duration::from_secs(300) {
             return Err("The assistant took too long.".into());
         }

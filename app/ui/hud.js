@@ -103,7 +103,7 @@ function protocolPod() {
   }
   if (!p.running && Date.now() - hud.protocolDoneAt > PROTOCOL_SHOWN_MS) return null;
   return hudPod(`proto-pod${p.failed ? '.failed' : ''}`,
-    h('div.pod-label', {}, `Protocol · ${p.name}`),
+    h('div.pod-label', {}, `Protocol · ${p.name}${p.stopped ? ' · stopped' : ''}`),
     h('div.pod-steps', {}, p.steps.map((s) => h(`div.pod-stepline.${s.state}`, { title: s.note }, s.label,
       s.note && s.state !== 'running' && h('span.pod-note', {}, ` · ${s.note}`)))));
 }

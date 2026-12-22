@@ -164,7 +164,17 @@ The app is Tauri v2 with a plain-JS UI (`ui/main.js`, `ui/style.css`). The backe
 - **Mic-reactive Core.** While listening, the speech worker sends the microphone's loudness (`mic_level`, about 14 times a second). The Core's glow and waveform and the HUD's dot follow it.
 - **Morning briefing on time.** Config → Automation sets the time. It runs Monday to Friday, once a day, until noon if the PC wakes later.
 
-Next ideas: shutdown on time, a mode-aware Core colour, and voice "stop" during a protocol.
+**Stage 5 — control: done (2026-12-23).**
+- **"Stop".** Said or typed on its own ("stop", "cancel", "never mind", «стоп», «досить»…), it never goes to Claude. It ends whatever is running:
+  - the request under way, before its next round or tool;
+  - the protocol running, before its next step (marked "Stopped" in amber);
+  - the voice.
+
+  The Deck's Quiet button became Stop, and a running protocol has its own Stop button.
+- **Shutdown on time.** Config → Automation, "Offer to shut down at". On work days, after that hour, Sidekick asks once: only "yes" closes the work apps and goes off duty; no answer is no.
+- **The mode's colour.** The Core, the Deck and the HUD's dot take the mode's colour: Work cyan, Focus violet, Meeting teal, Off duty steel. An authorization (amber) or an alert (red) still wins. Off duty and idle, the rings barely turn.
+
+The redesign brief is complete. Not verified by ear or live: the cues, the scheduled briefing and shutdown, and the protocols Meeting prep, Debrief and Shutdown.
 
 ## Open design questions
 

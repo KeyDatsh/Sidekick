@@ -491,3 +491,20 @@ button.icon.on { background: rgba(255,255,255,.08); color: #fff; }
 .state-listening .core-centre { box-shadow: 0 0 calc(40px + var(--mic) * 90px) rgba(var(--core-rgb), calc(.35 + var(--mic) * .5)); transition: box-shadow 90ms linear; }
 .pod.status.state-listening .pod-dot { animation: none; transform: scale(calc(.8 + var(--mic) * .7)); transition: transform 90ms linear; }
 @media (prefers-reduced-motion: reduce) { .state-listening .core-glow, .pod.status.state-listening .pod-dot { transform: none; } }
+
+/* The mode's colour on the deck: focus violet, meeting teal, off duty a dim steel. Authorize and alert win. */
+.deck.mode-focus:not(.state-authorize):not(.state-alert) { --core: #b48cff; --core-rgb: 180, 140, 255; }
+.deck.mode-meeting:not(.state-authorize):not(.state-alert) { --core: #4fe3c1; --core-rgb: 79, 227, 193; }
+.deck.mode-off:not(.state-authorize):not(.state-alert) { --core: #8fb0c4; --core-rgb: 143, 176, 196; }
+/* Off duty and idle: the rings barely turn. */
+.deck.mode-off.state-idle .core-art g { animation-duration: 160s; }
+.tasks[data-mode="focus"] .pod-core { color: #b48cff; }
+.tasks[data-mode="focus"] .pod-dot { background: radial-gradient(circle, #fff 0, #b48cff 45%, rgba(180,140,255,0) 75%); }
+.tasks[data-mode="meeting"] .pod-core { color: #4fe3c1; }
+.tasks[data-mode="off"] .pod-core { color: #8fb0c4; }
+.proto-step.stopped { color: #ffcf8a; }
+.proto-step.stopped .proto-mark { background: var(--amber); border-color: var(--amber); }
+.pod-stepline.stopped { color: #ffcf8a; }
+.pod-stepline.stopped::before { content: "■ "; color: var(--amber, #ffb547); }
+.control button.proto-btn.proto-stop { margin-top: 10px; width: 100%; text-align: center; border-color: rgba(255,181,71,.5); color: #ffcf8a; }
+.control button.proto-btn.proto-stop:hover { background: rgba(255,181,71,.14); border-color: #ffb547; }

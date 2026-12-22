@@ -34,6 +34,36 @@ const MAX_TURNS: usize = 40;
 const CONFIRM_WAIT: Duration = Duration::from_secs(60);
 /// Marks where the Ukrainian translation starts in a reply.
 const UK: &str = "===UK===";
+/// What a stopped request ends with: the user said "stop".
+pub const STOPPED: &str = "Stopped.";
+/// The user asked to stop the request under way: it ends before its next round or tool.
+static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// "Stop", "cancel", "enough"… said on its own: stop what is going on.
+pub fn is_stop(text: &str) -> bool {
+    let words: String = text.to_lowercase().chars().filter(|c| c.is_alphanumeric() || c.is_whitespace() || *c == '\'').collect();
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    const STOP_WORDS: [&str; 16] = [
+        "stop", "stop it", "stop that", "cancel", "cancel that", "cancel it", "enough", "that's enough", "never mind",
+        "nevermind", "quiet", "be quiet", "стоп", "зупинись", "досить", "скасуй",
+    ];
+    STOP_WORDS.contains(&words.as_str())
+}
+
+/// Stops what is going on: the request under way, the protocol running, the voice. False: nothing was.
+pub fn stop_all(handle: &AppHandle) -> bool {
+    tts::stop();
+    let busy = view(handle).busy;
+    if busy {
+        STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let protocol = protocols::cancel();
+    busy || protocol
+}
+
+fn stopped() -> Result<(), String> {
+    if STOP.load(std::sync::atomic::Ordering::Relaxed) { Err(STOPPED.into()) } else { Ok(()) }
+}
 
 const SYSTEM: &str = "You are Sidekick, a voice and desktop assistant for a freelance web developer in \
 Ukraine, in the spirit of Jarvis. The user writes or speaks in Ukrainian or English; spoken requests come \
@@ -198,11 +228,19 @@ pub fn submit_with(handle: &AppHandle, text: String, shown: &str) {
         answer(handle, yes_no(&text) == Some(true));
         return;
     }
+    if is_stop(&text) {
+        // Not for Claude: said to stop whatever runs, or to be quiet.
+        if stop_all(handle) {
+            crate::cues::play(crate::cues::Cue::Heard);
+        }
+        return;
+    }
     if view(handle).busy {
-        tts::say("I'm still working on the previous request.");
+        tts::say("I'm still working on the previous request. Say “stop” to cancel it.");
         return;
     }
     tts::stop();
+    STOP.store(false, std::sync::atomic::Ordering::Relaxed);
     update(handle, |v| {
         v.busy = true;
         v.steps.clear();
@@ -218,6 +256,10 @@ pub fn submit_with(handle: &AppHandle, text: String, shown: &str) {
             Ok(reply) => {
                 tts::say(&reply.text);
                 reply
+            }
+            Err(e) if e == STOPPED => {
+                log(&handle, "error", &e);
+                Turn { text: e, ..Turn::default() }
             }
             Err(e) => {
                 log(&handle, "error", &e);
@@ -360,6 +402,7 @@ fn ask(handle: &AppHandle, auth: &llm::Auth, text: &str) -> Result<Turn, String>
     let mut fresh = messages.len() == 1;
     let mut steps = vec![];
     for _ in 0..MAX_ROUNDS {
+        stopped()?;
         let body = json!({
             "model": MODEL,
             "max_tokens": 16000,
@@ -398,6 +441,7 @@ fn ask(handle: &AppHandle, auth: &llm::Auth, text: &str) -> Result<Turn, String>
             Some("tool_use") => {
                 let mut results = vec![];
                 for call in blocks.iter().filter(|b| b["type"] == "tool_use") {
+                    stopped()?;
                     let name = call["name"].as_str().unwrap_or_default();
                     let (label, result) = run(handle, name, &call["input"]);
                     let outcome = result.as_ref().map_or_else(|e| format!("error: {e}"), |_| "ok".into());
@@ -660,7 +704,17 @@ fn report_json(report: &crate::Report) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::yes_no;
+    use super::{is_stop, yes_no};
+
+    #[test]
+    fn stop_said_alone_stops() {
+        assert!(is_stop("Stop."));
+        assert!(is_stop("Cancel that!"));
+        assert!(is_stop("Never mind"));
+        assert!(is_stop("Стоп"));
+        assert!(!is_stop("Stop the timer at five"));
+        assert!(!is_stop("cancel my reminder about the invoice"));
+    }
 
     #[test]
     fn spoken_answers_are_yes_or_no() {

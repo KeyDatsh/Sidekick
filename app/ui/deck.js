@@ -141,7 +141,7 @@ function deckShell() {
         hudPanel('', 'Systems', null, s.systems),
         hudPanel('grow-panel', 'Activity', null, s.activity))),
     h('footer.cmdbar', {}, s.mini, h('span.prompt', { ariaHidden: 'true' }, '›'), s.input, s.hint,
-      h('button.hud-btn', { onclick: () => invoke('stop_speaking'), title: 'Stop speaking' }, 'Quiet'),
+      h('button.hud-btn', { onclick: () => invoke('stop_all'), title: 'Stop speaking, the request under way and the protocol running (or say “stop”)' }, 'Stop'),
       h('button.hud-btn', { onclick: () => invoke('new_conversation'), title: 'Start a new conversation' }, 'New'),
       h('button.hud-btn', { onclick: () => invoke('deactivate'), title: 'Hide the deck' }, 'Esc')),
     s.overlay);
@@ -187,6 +187,9 @@ function paintNav() {
 function paintModes() {
   const s = deck.shell;
   const m = ui.snap.mode || { mode: 'work' };
+  // The Core and the deck take the mode's colour (an authorization or an alert still wins).
+  for (const cls of [...s.root.classList]) if (cls.startsWith('mode-')) s.root.classList.remove(cls);
+  s.root.classList.add(`mode-${m.mode}`);
   const left = m.mode === 'focus' && m.focus_until
     ? Math.max(0, Math.round((new Date(m.focus_until.replace(' ', 'T')) - Date.now()) / 60_000)) : null;
   s.modes.replaceChildren(...[['work', 'Work'], ['focus', 'Focus'], ['meeting', 'Meeting'], ['off', 'Off']].map(([mode, text]) =>
@@ -234,9 +237,11 @@ function protocolsPanel() {
   if (p?.running) deck.protocolEndedAt = 0;
   if (recent) {
     if (!p.running) setTimeout(() => ui.snap && deck.shell && paintLeft(), PROTOCOL_SHOWN_MS + 100);
-    return hudPanel(`protocol-run${p.failed ? '.failed' : ''}`, `Protocol · ${p.name}`, p.running ? 'Running' : p.failed ? 'Failed' : 'Done',
+    return hudPanel(`protocol-run${p.failed ? '.failed' : ''}`, `Protocol · ${p.name}`,
+      p.running ? 'Running' : p.stopped ? 'Stopped' : p.failed ? 'Failed' : 'Done',
       h('div.proto-steps', {}, p.steps.map((st) => h(`div.proto-step.${st.state}`, {},
-        h('span.proto-mark'), h('span.proto-label', {}, st.label), st.note && h('span.proto-note', { title: st.note }, st.note)))));
+        h('span.proto-mark'), h('span.proto-label', {}, st.label), st.note && h('span.proto-note', { title: st.note }, st.note)))),
+      p.running && h('button.proto-btn.proto-stop', { onclick: () => call('stop_all').catch(console.error), title: 'Or say “stop”' }, 'Stop protocol'));
   }
   return hudPanel('', 'Protocols', null, h('div.proto-grid', {}, (ui.snap.protocols || []).map((pr) =>
     h('button.proto-btn', { title: pr.about, onclick: () => call('run_protocol', { id: pr.id }).catch(console.error) }, pr.name))));
