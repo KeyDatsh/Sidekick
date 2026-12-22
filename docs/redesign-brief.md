@@ -1,0 +1,117 @@
+# Sidekick redesign: a Jarvis-class HUD
+
+Concept canvas: https://claude.ai/artifact/XNA3mHs6KHMVkQwSTbsPgR
+- 01 Command Deck
+- 02 Ambient HUD
+- 03 Brief
+
+This file is the context for designing it further.
+
+## The idea
+
+Sidekick today is three windows of lists and buttons with an assistant tab on the side. The redesign turns it inside out.
+
+The assistant is the product, and everything else is something it shows. One living **Core** sits at the centre, with two layers around it:
+
+- **Ambient HUD.** A click-through, always-on-top layer of small "pods" over the desktop. Each pod appears only while it matters:
+  - status: clock, current mission, next event, day progress;
+  - reminders, until done;
+  - the listening bar while the user speaks;
+  - the subtitle band in meetings.
+- **Command Deck.** A full-screen translucent dashboard, summoned by the hotkey or by "Jarvis" and gone on Esc. The Core is in the centre with the conversation under it. Around it:
+  - Missions (today's tasks);
+  - a 24-hour Timeline;
+  - Memory;
+  - Operations (Claude Code sessions);
+  - Systems (CPU, GPU, VRAM, mic);
+  - Activity log;
+  - a command line.
+
+The user stops managing the app. It runs **protocols** and asks only to **authorize** what is hard to undo.
+
+## What exists today (code in `app/`)
+
+The app is Tauri v2 with a plain-JS UI (`ui/main.js`, `ui/style.css`). The backend is Rust.
+
+| Area | Today |
+|---|---|
+| Windows | Three windows by label: `tasks` (see-through, click-through, today's tasks), `control` (hotkey, focus, all views), `meeting` (subtitles). Sizes and positions are saved per window. |
+| Tasks | Day lists, drag to reorder, carry-over, projects/clients. AI drafting from free text. Tasks are created automatically from Claude Code tickets (`jobs.rs`, every 10 min). |
+| Report | Three steps: map Claude Code folders to projects, generate per-task client summaries (Claude), finish work. Can also run on its own at a set time. |
+| Assistant | `agent.rs`: Claude Opus 5.6 with tools for tasks, projects, day report, notes, reminders, calendar, web search/fetch and PC control. Replies in English with a Ukrainian translation. Confirmations are spoken yes/no. |
+| Voice | Hold Ctrl+Alt+J (push-to-talk) or the optional wake word "Jarvis". Recognition is Whisper large-v3-turbo on the GPU, read in both EN and UK, and Claude picks the reading. Speech is Piper, a British voice ("Alan"), with an adjustable "machine" effect. |
+| Notes and reminders | Notes with search; reminders with repeats, spoken with a chime. |
+| Meetings | Live EN→UK subtitles; hold-to-speak pause mode (UK→EN through a virtual cable). |
+| Calendar | Private iCal links (Google, Outlook); spoken heads-up 5 min before an event. |
+| PC control | Open apps, sites and files; windows; keys; media; UI Automation; screenshot plus click; PowerShell. Risky actions need a yes. |
+| claude.ai chats | Read from the data export zip; Claude Code with Chrome can request the export. |
+
+## What changes
+
+| Area | Redesign |
+|---|---|
+| Windows | **Two layers instead of three windows:** the Ambient HUD (merges `tasks` and `meeting`) and the Command Deck (replaces `control`). |
+| Starting and ending the day | **Protocols instead of buttons:** Morning briefing, Start work (opens the work apps and gives the briefing), Focus 50, Meeting prep, Debrief (the report, read aloud and approved by voice), Shutdown. |
+| Tasks | **Missions instead of task lists.** Created from Claude Code, claude.ai chats and speech; status comes from activity. |
+| Modes | Work, Focus, Meeting, Off duty. Each mode sets what the HUD shows and whether reminders wait. |
+| Assistant output | Arrives as **cards** (a mission added, the debrief, an authorization), not chat bubbles. |
+| Accountability | An **Activity log** of every action, with undo where possible. |
+
+## The Core's states
+
+| State | Colour and motion |
+|---|---|
+| Idle | Cyan; slow rings and a breathing glow. |
+| Listening | Waveform follows the mic level. |
+| Thinking | Rings spin faster; the current step is shown. |
+| Speaking | Pulses with the voice. |
+| Authorize | Amber; shows exactly what will run; waits for yes or no. |
+| Alert | Red; something failed or is due now. |
+
+## Visual system
+
+- **Colour:**
+
+  | Token | Hex | Use |
+  |---|---|---|
+  | Void | `#03060A` | ground |
+  | Core | `#4FD8FF` | the assistant, live things |
+  | Text | `#E8F8FF` | text |
+  | Label | `#8FB4C9` | labels |
+  | Authorize | `#FFB547` | needs you |
+  | Alert | `#FF6B5E` | failures only |
+
+- **Type:**
+  - Rajdhani for uppercase, tracked labels;
+  - JetBrains Mono for numbers and the log;
+  - Inter for every sentence.
+- **Lines:**
+  - 1 px lines; corner brackets instead of boxed cards;
+  - a faint 40 px grid;
+  - glow only on what is live.
+- **Motion:**
+  - rings rotate at different speeds;
+  - panels assemble line by line on summon (about 400 ms);
+  - everything stops under Reduce Motion.
+- **Sound:**
+  - a rising tone when listening starts;
+  - a click when done;
+  - two low notes for authorize.
+- **References:** the film-interface (FUI) language of studios such as Cantina Creative, Perception and Territory Studio, used as a style, not copied. Readability wins over spectacle.
+
+## Constraints for the design
+
+- **Windows 11 desktop.** The HUD is click-through and must not cover work; its opacity is adjustable.
+- **Readable at a glance.**
+  - Text needs at least 4.5:1 contrast on the dark ground, even small labels.
+  - The UI copy is English; the Ukrainian translation sits under each reply.
+- **The Deck takes focus and closes on Esc.** The HUD never takes focus.
+- **Performance:** CSS/SVG animations only, no heavy WebGL. The GPU is busy with Whisper.
+- **Kept state:** the backend already emits the state the UI needs (`assistant`, `voice_status`, `subtitle`, `said`, `changed` events).
+
+## Open design questions
+
+1. **Deck size.** Should the Deck cover the whole screen, or float as a large centred panel over a blurred desktop?
+2. **Missions on the Deck.** A list, or orbiting nodes around the Core?
+3. **Where the HUD pods dock.** Top right (as drawn), or follow the active monitor?
+4. **The Core's form.** Rings only, or a more organic orb that reacts to sound?

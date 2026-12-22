@@ -110,6 +110,8 @@ struct Settings {
     chats_export_weekly: bool,
     /// The assistant's voice: a Piper voice from `tts::VOICES`, or "windows".
     tts_voice: String,
+    /// How much the Piper voice sounds like a machine, 0 to 100.
+    voice_effect: u8,
 }
 
 impl Settings {
@@ -135,6 +137,7 @@ impl Settings {
             chats_dir: get("chats_dir", ""),
             chats_export_weekly: get("chats_export_weekly", "0") == "1",
             tts_voice: get("tts_voice", tts::VOICES[0]),
+            voice_effect: get("voice_effect", "40").parse().unwrap_or(40),
         }
     }
 
@@ -730,6 +733,7 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Cmd<
     db.set_setting("chats_dir", settings.chats_dir.trim()).map_err(err)?;
     db.set_setting("chats_export_weekly", if settings.chats_export_weekly { "1" } else { "0" }).map_err(err)?;
     db.set_setting("tts_voice", &settings.tts_voice).map_err(err)?;
+    db.set_setting("voice_effect", &settings.voice_effect.min(100).to_string()).map_err(err)?;
     let voice_changed = {
         let old = Settings::load(&db);
         old.voice != settings.voice || old.wake_word != settings.wake_word || old.mic_device != settings.mic_device.trim()
@@ -744,7 +748,7 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Cmd<
     if old.mic_device != mic || old.cable_device != cable || !app.gate.status().on {
         app.gate.start(cable, mic);
     }
-    tts::configure(models_dir(&app), &settings.tts_voice);
+    tts::configure(models_dir(&app), &settings.tts_voice, settings.voice_effect);
     if voice_changed {
         // A new microphone needs a new worker.
         if old.mic_device != mic {
@@ -917,7 +921,7 @@ fn main() {
             create_tray(handle)?;
             // Off the start: schtasks takes a moment.
             std::thread::spawn(apps::move_autostart);
-            tts::configure(models_dir(&handle.state::<App>()), &settings.tts_voice);
+            tts::configure(models_dir(&handle.state::<App>()), &settings.tts_voice, settings.voice_effect);
             jobs::start(handle.clone());
             // The speech model loads for several seconds: after the window is up.
             let voice_handle = handle.clone();

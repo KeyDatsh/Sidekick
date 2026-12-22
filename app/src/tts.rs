@@ -2,7 +2,8 @@
 //! (`<models>/piper/piper.exe` and `<models>/piper/voices/<voice>.onnx`), kept running so each reply
 //! starts at once; it writes a WAV per line, which winmm plays. Without Piper, or with the voice set to
 //! "windows", the Windows speech engine (SAPI) speaks instead. One thread owns the voice; a new reply
-//! cuts off the one being spoken.
+//! cuts off the one being spoken. A light effect (a metallic comb filter, a short chorus and a touch of
+//! ring modulation) makes Piper sound a little like a machine; its strength is a setting.
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -10,6 +11,7 @@ use std::{
     path::PathBuf,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
+        atomic::{AtomicU8, Ordering::Relaxed},
         mpsc::{channel, Receiver, Sender},
         Mutex, OnceLock,
     },
@@ -36,6 +38,8 @@ enum Job {
 }
 
 static VOICE: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
+/// How strong the machine effect is, 0 to 100.
+static EFFECT: AtomicU8 = AtomicU8::new(40);
 
 fn sender() -> &'static Mutex<Sender<Job>> {
     VOICE.get_or_init(|| {
@@ -58,8 +62,9 @@ pub fn stop() {
     say("");
 }
 
-/// `models`: the folder with `piper/`; `voice`: one of [`VOICES`], or "windows".
-pub fn configure(models: PathBuf, voice: &str) {
+/// `models`: the folder with `piper/`; `voice`: one of [`VOICES`], or "windows"; `effect`: 0 to 100.
+pub fn configure(models: PathBuf, voice: &str, effect: u8) {
+    EFFECT.store(effect.min(100), Relaxed);
     send(Job::Configure(models, voice.to_owned()));
 }
 
@@ -172,6 +177,9 @@ fn speaker(rx: Receiver<Job>) {
                 match p.speak(&text) {
                     Ok(wav) => {
                         // A newer reply came in while this one was made: skip it.
+                        if let Err(e) = robotise(&wav, EFFECT.load(Relaxed) as f32 / 100.0) {
+                            eprintln!("tts: effect: {e}");
+                        }
                         if !newer_pending(&rx, &mut models, &mut voice, &mut piper) {
                             play(Some(&wav));
                         }
@@ -213,6 +221,148 @@ fn newer_pending(rx: &Receiver<Job>, models: &mut PathBuf, voice: &mut String, p
     }
 }
 
+/// Applies the machine effect to a 16-bit PCM WAV file in place. `strength` 0 leaves it as it is.
+fn robotise(path: &std::path::Path, strength: f32) -> Result<(), String> {
+    if strength <= 0.0 {
+        return Ok(());
+    }
+    let mut bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let (rate, channels, data) = wav_layout(&bytes).ok_or("not a 16-bit PCM WAV")?;
+    let samples: Vec<f32> = bytes[data.clone()]
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
+        .collect();
+    // Effects work on one channel; Piper writes mono.
+    if channels != 1 {
+        return Ok(());
+    }
+    let out = effect(&samples, rate, strength);
+    for (b, s) in bytes[data].chunks_exact_mut(2).zip(out) {
+        b.copy_from_slice(&((s * 32767.0).round().clamp(-32768.0, 32767.0) as i16).to_le_bytes());
+    }
+    std::fs::write(path, bytes).map_err(|e| e.to_string())
+}
+
+/// Sample rate, channels and the byte range of the samples, for 16-bit PCM.
+fn wav_layout(b: &[u8]) -> Option<(u32, u16, std::ops::Range<usize>)> {
+    if b.len() < 12 || &b[0..4] != b"RIFF" || &b[8..12] != b"WAVE" {
+        return None;
+    }
+    let (mut at, mut format) = (12, None);
+    while at + 8 <= b.len() {
+        let id = &b[at..at + 4];
+        let size = u32::from_le_bytes(b[at + 4..at + 8].try_into().ok()?) as usize;
+        let body = at + 8;
+        if id == b"fmt " && size >= 16 {
+            let tag = u16::from_le_bytes([b[body], b[body + 1]]);
+            let channels = u16::from_le_bytes([b[body + 2], b[body + 3]]);
+            let rate = u32::from_le_bytes(b[body + 4..body + 8].try_into().ok()?);
+            let bits = u16::from_le_bytes([b[body + 14], b[body + 15]]);
+            if tag != 1 || bits != 16 {
+                return None;
+            }
+            format = Some((rate, channels));
+        } else if id == b"data" {
+            let (rate, channels) = format?;
+            return Some((rate, channels, body..(body + size).min(b.len()) & !1));
+        }
+        at = body + size + (size & 1);
+    }
+    None
+}
+
+/// The machine voice: `strength` from 0 (none) to 1 (strongest still clear).
+fn effect(x: &[f32], rate: u32, strength: f32) -> Vec<f32> {
+    use std::f32::consts::TAU;
+    let rate = rate as f32;
+    let s = strength.clamp(0.0, 1.0);
+    // Metallic: a comb filter with feedback, 2.5 ms (a ~400 Hz ladder of resonances).
+    let comb_delay = (0.0025 * rate) as usize;
+    let comb_gain = 0.55 * s;
+    // Chorus: a second voice 12 ms behind, wandering by 2.5 ms at 0.9 Hz.
+    let (chorus_mid, chorus_depth, chorus_rate, chorus_mix) = (0.012 * rate, 0.0025 * rate, 0.9, 0.35 * s);
+    // Ring modulation at 90 Hz, a touch of it: the buzz of a machine voice.
+    let (ring_freq, ring_mix) = (90.0, 0.22 * s);
+    let mut comb = vec![0.0f32; x.len()];
+    for n in 0..x.len() {
+        let back = if n >= comb_delay { comb[n - comb_delay] } else { 0.0 };
+        comb[n] = x[n] + comb_gain * back;
+    }
+    let mut out: Vec<f32> = (0..x.len())
+        .map(|n| {
+            let t = n as f32 / rate;
+            let d = chorus_mid + chorus_depth * (TAU * chorus_rate * t).sin();
+            let pos = n as f32 - d;
+            let delayed = if pos >= 0.0 {
+                let i = pos as usize;
+                let f = pos - i as f32;
+                comb[i] * (1.0 - f) + comb.get(i + 1).copied().unwrap_or(0.0) * f
+            } else {
+                0.0
+            };
+            let wet = comb[n] + chorus_mix * delayed;
+            wet * (1.0 - ring_mix) + wet * ring_mix * (TAU * ring_freq * t).sin()
+        })
+        .collect();
+    // Back to the original loudness, and never clipping.
+    let peak = |v: &[f32]| v.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    let (before, after) = (peak(x), peak(&out));
+    if after > 0.0 {
+        let gain = (before / after).min(0.98 / after);
+        out.iter_mut().for_each(|s| *s *= gain);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tone() -> Vec<f32> {
+        (0..22050).map(|n| 0.5 * (std::f32::consts::TAU * 220.0 * n as f32 / 22050.0).sin()).collect()
+    }
+
+    #[test]
+    fn no_effect_at_zero_and_no_clipping_at_full() {
+        let x = tone();
+        let none = effect(&x, 22050, 0.0);
+        assert!(x.iter().zip(&none).all(|(a, b)| (a - b).abs() < 0.03 * 0.5 + 1e-3));
+        let full = effect(&x, 22050, 1.0);
+        assert_eq!(full.len(), x.len());
+        assert!(full.iter().all(|s| s.abs() <= 0.98 + 1e-6));
+        // Changed, but not beyond recognition: still mostly the same signal.
+        let diff: f32 = x.iter().zip(&full).map(|(a, b)| (a - b).abs()).sum::<f32>() / x.len() as f32;
+        assert!(diff > 0.01, "the effect did something");
+    }
+
+    #[test]
+    fn wav_files_are_processed_in_place() {
+        let rate = 22050u32;
+        let pcm: Vec<u8> = tone().iter().flat_map(|s| ((s * 32767.0) as i16).to_le_bytes()).collect();
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + pcm.len() as u32).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(rate.to_le_bytes());
+        wav.extend((rate * 2).to_le_bytes());
+        wav.extend(2u16.to_le_bytes());
+        wav.extend(16u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend((pcm.len() as u32).to_le_bytes());
+        wav.extend(&pcm);
+        let path = std::env::temp_dir().join(format!("sidekick-fx-{}.wav", std::process::id()));
+        std::fs::write(&path, &wav).unwrap();
+        robotise(&path, 0.6).unwrap();
+        let after = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(after.len(), wav.len());
+        assert_eq!(after[..44], wav[..44], "header kept");
+        assert_ne!(after[44..], wav[44..], "samples changed");
+    }
+}
+
 fn sapi_say(sapi: &ISpVoice, text: &str) {
     // An English voice whatever the Windows language.
     let xml = format!("<voice required=\"Language=409\">{}</voice>", escape(text));
@@ -224,4 +374,20 @@ fn sapi_say(sapi: &ISpVoice, text: &str) {
 
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+#[cfg(test)]
+mod samples {
+    /// Writes `<SIDEKICK_FX_WAV>` with the effect at 40% and 100% beside it, to listen to.
+    #[test]
+    #[ignore = "needs a Piper recording in SIDEKICK_FX_WAV"]
+    fn render_samples() {
+        let src = std::path::PathBuf::from(std::env::var("SIDEKICK_FX_WAV").unwrap());
+        for pct in [40, 100] {
+            let out = src.with_file_name(format!("fx{pct}.wav"));
+            std::fs::copy(&src, &out).unwrap();
+            super::robotise(&out, pct as f32 / 100.0).unwrap();
+            println!("{}", out.display());
+        }
+    }
 }

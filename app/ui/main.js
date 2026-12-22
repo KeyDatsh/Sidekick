@@ -1186,7 +1186,21 @@ const views = {
               h('select', { onchange: (e) => { s.tts_voice = e.target.value; save(); } },
                 [['en_GB-alan-medium', 'Alan, British (Piper)'], ['en_GB-northern_english_male-medium', 'Northern English (Piper)'], ['windows', 'Windows voice']]
                   .map(([v, label]) => h('option', { value: v, selected: s.tts_voice === v }, label)))),
-            h('button.ghost', { onclick: () => invoke('test_voice') }, 'Test voice'))),
+            h('button.ghost', { onclick: () => invoke('test_voice') }, 'Test voice')),
+          s.tts_voice !== 'windows' && (() => {
+            const value = h('span.dim', {}, `${s.voice_effect}%`);
+            const input = h('input', {
+              type: 'range', min: 0, max: 100, step: 5, value: s.voice_effect,
+              oninput: () => (value.textContent = `${input.value}%`),
+              // Saved, then a sample with the new strength.
+              onchange: act(async () => {
+                s.voice_effect = Number(input.value);
+                await call('save_settings', { settings: s });
+                invoke('test_voice');
+              }),
+            });
+            return h('label.col', {}, h('div.row', {}, h('span.grow', {}, 'Machine effect (metallic tone and chorus; 0: a plain voice)'), value), input);
+          })()),
         section('Automation', 'Tasks follow Claude Code work by themselves: a ticket worked on becomes a task in progress, ' +
           'and folders named like a project are linked to it.',
           h('div.row', {},
