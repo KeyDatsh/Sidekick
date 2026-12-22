@@ -33,14 +33,15 @@ pub struct Protocol {
     pub about: &'static str,
 }
 
-pub const PROTOCOLS: [Protocol; 7] = [
+pub const PROTOCOLS: [Protocol; 8] = [
     Protocol { id: "morning_briefing", name: "Morning briefing", about: "Today's missions, meetings, reminders and what Claude Code did since yesterday." },
     Protocol { id: "start_work", name: "Start work", about: "Work mode, opens the work apps, then the briefing." },
     Protocol { id: "focus", name: "Focus 50", about: "Focus mode for 50 minutes: the HUD dims and reminders wait." },
     Protocol { id: "meeting_prep", name: "Meeting prep", about: "What to know before the next meeting in the calendar." },
     Protocol { id: "debrief", name: "Debrief", about: "Writes today's report and reads it out, per client, for approval." },
-    Protocol { id: "shutdown", name: "Shutdown", about: "Closes the work apps and goes off duty." },
-    Protocol { id: "chill", name: "Chill", about: "After work: chill mode, and a short word on how the day went." },
+    Protocol { id: "shutdown", name: "Shutdown", about: "After asking: closes every open program and turns the PC off (in a minute; “stop” cancels)." },
+    Protocol { id: "chill", name: "Chill", about: "After work: closes the work apps, opens Steam and Discord, chill mode and a word on the day." },
+    Protocol { id: "mix", name: "Mix", about: "Work and evening together: opens Steam and Discord, keeps the work apps, mix mode." },
 ];
 
 #[derive(Serialize, Clone, Default, Debug)]
@@ -74,7 +75,45 @@ pub fn cancel() -> bool {
     if running {
         CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    running
+    // The PC counting down to off: "stop" calls it off.
+    let shutdown = SHUTDOWN_PENDING.swap(false, std::sync::atomic::Ordering::Relaxed) && apps::cancel_shutdown();
+    if shutdown {
+        tts::say("Shutdown cancelled. The PC stays on.");
+    }
+    running || shutdown
+}
+
+/// The Shutdown protocol started the PC's countdown, which "stop" can still call off.
+static SHUTDOWN_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How long the PC waits before it turns off, for a "stop" to come in time.
+const SHUTDOWN_SECONDS: u32 = 60;
+
+/// For tests: `SIDEKICK_DRY_SHUTDOWN` set, the Shutdown protocol only says which apps it would close
+/// and does not turn the PC off.
+fn dry_shutdown() -> bool {
+    std::env::var_os("SIDEKICK_DRY_SHUTDOWN").is_some()
+}
+
+/// Opens the evening apps (Steam, Discord…); the step's note.
+fn open_evening(app: &App) -> Result<String, String> {
+    let settings = Settings::load(&app.db());
+    let list = apps::with_always(&settings.evening_apps, &settings.always_apps);
+    if list.is_empty() {
+        return Ok("No evening apps set up".into());
+    }
+    let (opened, errors) = apps::start(&list);
+    if !errors.is_empty() {
+        return Err(format!("Could not open: {}", errors.join("; ")));
+    }
+    Ok(if opened.is_empty() { "Already open".into() } else { opened.join(", ") })
+}
+
+/// Closes the work apps; the step's note.
+fn close_work(app: &App) -> String {
+    let settings = Settings::load(&app.db());
+    let list = apps::without_always(&settings.work_apps, &settings.always_apps);
+    let closed = apps::finish(&list);
+    if closed.is_empty() { "Nothing to close".into() } else { closed.join(", ") }
 }
 
 pub fn current() -> Option<Run> {
@@ -188,8 +227,9 @@ pub fn start(handle: &AppHandle, id: &str) -> Result<&'static str, String> {
         "focus" => vec!["Focus mode for 50 minutes"],
         "meeting_prep" => vec!["Find the next meeting", "Look up what is known", "Brief"],
         "debrief" => vec!["Write the report", "Read it out"],
-        "shutdown" => vec!["Close the work apps", "Off duty"],
-        "chill" => vec!["Chill mode", "Wrap up the day"],
+        "shutdown" => vec!["Ask first", "Close every program", "Off duty", "Turn the PC off"],
+        "chill" => vec!["Close the work apps", "Open the evening apps", "Chill mode", "Wrap up the day"],
+        "mix" => vec!["Open the evening apps", "Mix mode"],
         _ => vec![],
     };
     {
@@ -294,7 +334,8 @@ fn run(handle: &AppHandle, id: &str) -> Result<(), String> {
         "start_work" => {
             step(handle, 0, || set_mode(handle, "work").map(|()| String::new()))?;
             step(handle, 1, || {
-                let list = Settings::load(&app.db()).work_apps;
+                let settings = Settings::load(&app.db());
+                let list = apps::with_always(&settings.work_apps, &settings.always_apps);
                 if list.is_empty() {
                     return Ok("No work apps set up".into());
                 }
@@ -359,19 +400,48 @@ fn run(handle: &AppHandle, id: &str) -> Result<(), String> {
         }
         "shutdown" => {
             step(handle, 0, || {
-                let list = Settings::load(&app.db()).work_apps;
-                let closed = apps::finish(&list);
-                Ok(if closed.is_empty() { "Nothing to close".into() } else { closed.join(", ") })
+                agent::wait_idle(handle, Duration::from_secs(120));
+                let what = if dry_shutdown() {
+                    "shut down (test run: nothing is closed and the PC stays on)"
+                } else {
+                    "shut down: close every open program and turn the PC off"
+                };
+                if agent::confirm(handle, what) {
+                    Ok(String::new())
+                } else {
+                    Err(CANCELLED.into())
+                }
             })?;
             step(handle, 1, || {
-                set_mode(handle, "off")?;
-                tts::say("Shutting down for the day. Good work.");
+                let closed = apps::close_all(dry_shutdown());
+                let names = if closed.is_empty() { "Nothing was open".into() } else { closed.join(", ") };
+                Ok(if dry_shutdown() { format!("Would close: {names}") } else { names })
+            })?;
+            step(handle, 2, || set_mode(handle, "off").map(|()| String::new()))?;
+            step(handle, 3, || {
+                if dry_shutdown() {
+                    tts::say("Test run: the PC would turn off now.");
+                    return Ok("Test run: not turned off".into());
+                }
+                apps::shutdown_pc(SHUTDOWN_SECONDS)?;
+                SHUTDOWN_PENDING.store(true, std::sync::atomic::Ordering::Relaxed);
+                tts::say("Good work today. The PC turns off in one minute. Say stop to cancel.");
+                Ok(format!("Off in {SHUTDOWN_SECONDS} seconds"))
+            })?;
+        }
+        "mix" => {
+            step(handle, 0, || open_evening(&app))?;
+            step(handle, 1, || {
+                set_mode(handle, "mix")?;
+                tts::say("Mix mode. Work stays open; Steam and Discord are on.");
                 Ok(String::new())
             })?;
         }
         "chill" => {
-            step(handle, 0, || set_mode(handle, "chill").map(|()| String::new()))?;
-            step(handle, 1, || {
+            step(handle, 0, || Ok(close_work(&app)))?;
+            step(handle, 1, || open_evening(&app))?;
+            step(handle, 2, || set_mode(handle, "chill").map(|()| String::new()))?;
+            step(handle, 3, || {
                 let tasks = app.db().tasks(Some(&iso(today()))).map_err(|e| e.to_string())?;
                 let done = tasks.iter().filter(|t| t.done).count();
                 let line = wrap_up(done, tasks.len());

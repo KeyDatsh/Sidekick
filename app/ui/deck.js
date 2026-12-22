@@ -197,10 +197,12 @@ function paintModes() {
       ariaPressed: String(m.mode === mode),
       title: {
         work: 'Everything shown', focus: '50 minutes: the HUD dims and reminders wait',
-        mix: 'Work and evening together: a calmer HUD with the top missions', chill: 'After work: no missions, just the evening',
+        mix: 'Work and evening together: opens Steam and Discord, keeps work open', chill: 'After work: closes the work apps, opens Steam and Discord',
         meeting: 'Subtitles and the Core', off: 'Off duty: the clock and what is due now',
       }[mode],
-      onclick: () => call('set_mode', { mode }).catch(console.error),
+      // Chill and Mix open the evening apps (and Chill closes work): their protocols do that.
+      onclick: () => (['chill', 'mix'].includes(mode)
+        ? call('run_protocol', { id: mode }) : call('set_mode', { mode })).catch(console.error),
     }, mode === 'focus' && left !== null ? `Focus ${left}m` : text)));
 }
 

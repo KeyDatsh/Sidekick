@@ -181,6 +181,16 @@ The app is Tauri v2 with a plain-JS UI (`ui/main.js`, `ui/style.css`). The backe
 - The assistant's `set_mode` tool knows both modes.
 - Tested end to end on test data: Shutdown (closed the test work app, then Off duty), Chill, Mix.
 
+**Stage 7 — apps per mode: done (2026-12-23).**
+- **Evening apps** (Config; Steam and Discord before the user picks): Chill and Mix open them.
+- **Chill** closes the work apps, opens the evening apps, then chill mode and the wrap-up.
+- **Mix** opens the evening apps and keeps the work apps.
+- **Always open** (Config; Telegram before the user picks): opened with the work and the evening apps, never closed by Finish work or Chill.
+- The Chill and Mix chips run their protocols.
+- **Shutdown** asks first (no answer is no), closes every open program the way their close buttons do (unsaved work can still ask), goes Off and turns the PC off in 60 seconds; "stop" cancels the countdown.
+  - `SIDEKICK_DRY_SHUTDOWN` makes it a test run that closes nothing and keeps the PC on.
+- Tested on test data: Chill closed the test work app, kept Telegram, and found Steam and Discord already open. A Shutdown left without an answer stopped at "Ask first" and closed nothing.
+
 The redesign brief is complete. Not verified by ear or live: the cues, the scheduled briefing and shutdown, and the protocols Meeting prep, Debrief and Shutdown.
 
 ## Open design questions

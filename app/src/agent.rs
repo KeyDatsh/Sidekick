@@ -360,7 +360,8 @@ fn tools() -> Value {
         tool("set_mode", "Changes Sidekick's mode: work (everything shown), focus (the HUD dims, reminders \
               wait for 50 minutes), mix (work and evening together: a calmer HUD with the top missions), chill \
               (after work, relaxing: no missions shown), meeting (subtitles), off (off duty: only the clock and \
-              what is due now).",
+              what is due now). Only changes how Sidekick looks: when the user asks for chill or mix mode, use \
+              run_protocol instead, which also opens the evening apps (and for chill closes the work apps).",
             json!({ "mode": { "type": "string", "enum": protocols::MODES } }), &["mode"]),
         tool("run_protocol", &format!("Starts one of Sidekick's protocols, routines that run by themselves and \
               speak their result. Use it when the user names one or asks for what it does: {}. It starts at \

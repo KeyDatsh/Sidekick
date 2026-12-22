@@ -380,3 +380,152 @@ mod tests {
         }
     }
 }
+
+// Evening and shutdown
+
+/// A string value under HKEY_CURRENT_USER, if it is there.
+fn user_registry_string(key: &str, value: &str) -> Option<String> {
+    let mut len: u32 = 0;
+    let (k, v) = (HSTRING::from(key), HSTRING::from(value));
+    unsafe {
+        if RegGetValueW(HKEY_CURRENT_USER, &k, &v, RRF_RT_REG_SZ, None, None, Some(&mut len)) != ERROR_SUCCESS {
+            return None;
+        }
+        let mut buf = vec![0u16; (len as usize).div_ceil(2)];
+        if RegGetValueW(HKEY_CURRENT_USER, &k, &v, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len))
+            != ERROR_SUCCESS
+        {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..end]))
+    }
+}
+
+/// The evening apps before the user picks any: Steam and Discord, where they are installed.
+pub fn default_evening_apps() -> Vec<WorkApp> {
+    let mut apps = vec![];
+    if let Some(steam) = user_registry_string(r"Software\Valve\Steam", "SteamExe") {
+        let steam = steam.replace('/', "\\");
+        if Path::new(&steam).is_file() {
+            apps.push(WorkApp { name: "Steam".into(), path: steam, app_id: None });
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let discord = PathBuf::from(local).join("Discord").join("Discord.exe");
+        if discord.is_file() {
+            apps.push(WorkApp { name: "Discord".into(), path: discord.to_string_lossy().into_owned(), app_id: None });
+        }
+    }
+    apps
+}
+
+/// The apps with a window open, but not Sidekick and not Windows itself: what "close everything" closes.
+fn closable_windows() -> Vec<(HWND, u32, String)> {
+    let own = std::process::id();
+    app_windows()
+        .into_iter()
+        .filter(|(_, pid)| *pid != own)
+        .filter_map(|(h, pid)| {
+            let path = open(pid, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|p| image_path(&p))?;
+            let exe = file_name(&path);
+            (!SYSTEM.contains(&exe.as_str()) && exe != "sidekick.exe").then(|| (h, pid, display_name(&path)))
+        })
+        .collect()
+}
+
+/// Asks every open app to close, the way its own close button does: an app with unsaved work can
+/// still ask to save. Nothing is ended by force. `dry`: only says which. Returns their names.
+pub fn close_all(dry: bool) -> Vec<String> {
+    let windows = closable_windows();
+    let mut names: Vec<String> = windows.iter().map(|(_, _, n)| n.clone()).collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup();
+    if dry {
+        return names;
+    }
+    for (hwnd, _, _) in &windows {
+        let _ = unsafe { PostMessageW(Some(*hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+    let started = Instant::now();
+    while !closable_windows().is_empty() && started.elapsed() < Duration::from_secs(10) {
+        thread::sleep(Duration::from_millis(400));
+    }
+    names
+}
+
+/// Turns the PC off in `seconds`, Windows' own way (apps still open may hold it with unsaved work).
+pub fn shutdown_pc(seconds: u32) -> Result<(), String> {
+    let out = Command::new("shutdown.exe")
+        .args(["/s", "/t", &seconds.to_string(), "/c", "Sidekick is shutting the PC down. Say “stop” to cancel."])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()) }
+}
+
+/// Calls off a shutdown that is counting down.
+pub fn cancel_shutdown() -> bool {
+    Command::new("shutdown.exe").arg("/a").creation_flags(CREATE_NO_WINDOW).status().is_ok_and(|s| s.success())
+}
+
+/// Apps that stay open in every mode (Telegram): opened with any list, never closed with one.
+/// Before the user picks: Telegram, from the Microsoft Store or from telegram.org.
+pub fn default_always_apps() -> Vec<WorkApp> {
+    const STORE_PACKAGE: &str = "TelegramMessengerLLP.TelegramDesktop_t4vj0pshhgkwm";
+    let mut apps = vec![];
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        if PathBuf::from(local).join("Packages").join(STORE_PACKAGE).is_dir() {
+            apps.push(WorkApp {
+                name: "Telegram".into(),
+                path: "Telegram.exe".into(),
+                app_id: Some(format!("{STORE_PACKAGE}!Telegram.TelegramDesktop.Store")),
+            });
+            return apps;
+        }
+    }
+    if let Some(roaming) = std::env::var_os("APPDATA") {
+        let exe = PathBuf::from(roaming).join("Telegram Desktop").join("Telegram.exe");
+        if exe.is_file() {
+            apps.push(WorkApp { name: "Telegram".into(), path: exe.to_string_lossy().into_owned(), app_id: None });
+        }
+    }
+    apps
+}
+
+/// `list` and the always-open apps, each once: what to open.
+pub fn with_always(list: &[WorkApp], always: &[WorkApp]) -> Vec<WorkApp> {
+    let mut out = list.to_vec();
+    for a in always {
+        if !out.iter().any(|b| b.exe() == a.exe()) {
+            out.push(a.clone());
+        }
+    }
+    out
+}
+
+/// `list` without the always-open apps: what to close.
+pub fn without_always(list: &[WorkApp], always: &[WorkApp]) -> Vec<WorkApp> {
+    list.iter().filter(|a| !always.iter().any(|b| b.exe() == a.exe())).cloned().collect()
+}
+
+#[cfg(test)]
+mod always_tests {
+    use super::*;
+
+    fn app(path: &str) -> WorkApp {
+        WorkApp { name: display_name(path), path: path.into(), app_id: None }
+    }
+
+    #[test]
+    fn always_open_apps_are_opened_and_never_closed() {
+        let work = vec![app(r"C:\a\Code.exe"), app(r"C:\b\Telegram.exe")];
+        let always = vec![app("Telegram.exe")];
+        let open = with_always(&work, &always);
+        assert_eq!(open.len(), 2);
+        assert_eq!(with_always(&[app(r"D:\Steam\steam.exe")], &always).len(), 2);
+        let close = without_always(&work, &always);
+        assert_eq!(close.len(), 1);
+        assert_eq!(close[0].name, "Code");
+    }
+}

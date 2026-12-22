@@ -219,8 +219,8 @@ fn workday_due(now: NaiveDateTime, at: chrono::NaiveTime, until: Option<chrono::
     !matches!(now.weekday(), Weekday::Sat | Weekday::Sun) && now.time() >= at && before_end && last != iso(now.date())
 }
 
-/// At the shutdown time on work days, once a day: Sidekick asks, and on "yes" runs the Shutdown
-/// protocol (it closes the work apps, so never without asking). No answer is no.
+/// At the shutdown time on work days, once a day: the Shutdown protocol, which asks first (it closes
+/// every program and turns the PC off). No answer is no.
 fn scheduled_shutdown(handle: &AppHandle, app: &App) {
     let at = app.db().setting("shutdown_time").ok().flatten().unwrap_or_default();
     let Ok(at) = chrono::NaiveTime::parse_from_str(at.trim(), "%H:%M") else { return };
@@ -236,10 +236,9 @@ fn scheduled_shutdown(handle: &AppHandle, app: &App) {
     let handle = handle.clone();
     std::thread::spawn(move || {
         agent::wait_idle(&handle, std::time::Duration::from_secs(300));
-        if agent::confirm(&handle, "shut down for the day: close the work apps and go off duty") {
-            if let Err(e) = crate::protocols::start(&handle, "shutdown") {
-                agent::announce(&handle, &e);
-            }
+        // The protocol asks before it closes anything; no answer is no.
+        if let Err(e) = crate::protocols::start(&handle, "shutdown") {
+            agent::announce(&handle, &e);
         }
     });
 }

@@ -100,6 +100,10 @@ struct Settings {
     show_in_capture: bool,
     /// Opened by «Start work», closed by «Finish work».
     work_apps: Vec<apps::WorkApp>,
+    /// Opened by the Chill and Mix protocols; before the user picks: Steam and Discord.
+    evening_apps: Vec<apps::WorkApp>,
+    /// Open in every mode: opened with the work and evening apps, never closed with them. Telegram.
+    always_apps: Vec<apps::WorkApp>,
     /// Starts with Windows. Lives in the registry, not the database.
     autostart: bool,
     /// Voice commands: the speech model stays loaded while this is on.
@@ -143,6 +147,12 @@ impl Settings {
             cable_device: get("cable_device", "CABLE Input"),
             show_in_capture: get("show_in_capture", "0") == "1",
             work_apps: serde_json::from_str(&get("work_apps", "[]")).unwrap_or_default(),
+            evening_apps: db.setting("evening_apps").ok().flatten()
+                .and_then(|j| serde_json::from_str(&j).ok())
+                .unwrap_or_else(apps::default_evening_apps),
+            always_apps: db.setting("always_apps").ok().flatten()
+                .and_then(|j| serde_json::from_str(&j).ok())
+                .unwrap_or_else(apps::default_always_apps),
             autostart: apps::autostart(),
             voice: get("voice", "1") == "1",
             voice_hotkey: get("voice_hotkey", "Ctrl+Alt+KeyJ"),
@@ -360,7 +370,8 @@ fn open_apps() -> Vec<apps::WorkApp> {
 /// Opens the work apps that are not running; returns what it says to the user.
 #[tauri::command(async)]
 fn start_work(app: State<App>) -> Cmd<String> {
-    let list = Settings::load(&app.db()).work_apps;
+    let s = Settings::load(&app.db());
+    let list = apps::with_always(&s.work_apps, &s.always_apps);
     if list.is_empty() {
         return Err("Add work apps in Settings.".into());
     }
@@ -377,7 +388,8 @@ fn start_work(app: State<App>) -> Cmd<String> {
 /// Closes the work apps; waits for them, so `(async)`.
 #[tauri::command(async)]
 fn finish_work(app: State<App>) -> Cmd<String> {
-    let list = Settings::load(&app.db()).work_apps;
+    let s = Settings::load(&app.db());
+    let list = apps::without_always(&s.work_apps, &s.always_apps);
     let closed = apps::finish(&list);
     Ok(match closed.len() {
         0 => "Work apps are already closed.".into(),
@@ -777,6 +789,8 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Cmd<
     let db = app.db();
     db.set_setting("show_in_capture", if settings.show_in_capture { "1" } else { "0" }).map_err(err)?;
     db.set_setting("work_apps", &serde_json::to_string(&settings.work_apps).map_err(err)?).map_err(err)?;
+    db.set_setting("evening_apps", &serde_json::to_string(&settings.evening_apps).map_err(err)?).map_err(err)?;
+    db.set_setting("always_apps", &serde_json::to_string(&settings.always_apps).map_err(err)?).map_err(err)?;
     if settings.autostart != apps::autostart() {
         apps::set_autostart(settings.autostart)?;
     }

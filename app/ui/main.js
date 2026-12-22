@@ -572,9 +572,20 @@ function folderLinks() {
 }
 
 function workAppsSettings(s, save) {
-  const has = (app) => s.work_apps.some((a) => a.path.toLowerCase() === app.path.toLowerCase());
-  const add = (app) => { if (!has(app)) { s.work_apps = [...s.work_apps, app]; save(); } };
+  return h('div.col', {},
+    h('label.row', {}, h('input', { type: 'checkbox', checked: s.autostart,
+      onchange: (e) => { s.autostart = e.target.checked; save(); } }), 'Start Sidekick with Windows'),
+    appList(s, 'work_apps', save),
+    h('span.dim', {}, 'Closing first asks the apps to close themselves, then after 5 seconds closes any that are left (for example, hidden in the tray).'));
+}
+
+// An editable list of apps in the settings (`key`: work_apps, evening_apps, always_apps).
+function appList(s, key, save) {
+  const has = (app) => s[key].some((a) => a.path.toLowerCase() === app.path.toLowerCase());
+  const add = (app) => { if (!has(app)) { s[key] = [...s[key], app]; save(); } };
+  const picking = ui.openAppsFor === key;
   const pick = () => {
+    ui.openAppsFor = key;
     ui.openApps = [];
     draw();
     call('open_apps').then((list) => { ui.openApps = list; draw(); }, () => { ui.openApps = null; draw(); });
@@ -588,25 +599,22 @@ function workAppsSettings(s, save) {
   };
   const offered = (ui.openApps || []).filter((a) => !has(a));
   return h('div.col', {},
-    h('label.row', {}, h('input', { type: 'checkbox', checked: s.autostart,
-      onchange: (e) => { s.autostart = e.target.checked; save(); } }), 'Start Sidekick with Windows'),
     h('div.row.wrap', {},
-      s.work_apps.map((a) => h('span.chip', { title: a.app_id || a.path }, a.name, ' ',
+      s[key].map((a) => h('span.chip', { title: a.app_id || a.path }, a.name, ' ',
         h('button.ghost', { style: 'padding:0 4px', title: 'Remove', onclick: () => {
-          s.work_apps = s.work_apps.filter((x) => x !== a);
+          s[key] = s[key].filter((x) => x !== a);
           save();
         } }, '✕'))),
-      !s.work_apps.length && h('span.muted', {}, 'None yet.')),
-    ui.openApps === null
+      !s[key].length && h('span.muted', {}, 'None yet.')),
+    !picking || ui.openApps === null
       ? h('button.ghost', { style: 'align-self:flex-start', onclick: pick }, '+ Add from open apps')
       : h('div.row.wrap', {},
         !ui.openApps.length ? h('span.muted', {}, 'Looking…')
           : offered.length ? offered.map((a) => h('button.choice', { title: a.app_id || a.path, onclick: () => add(a) }, `+ ${a.name}`))
             : h('span.muted', {}, 'All open apps are already in the list.'),
-        h('button.ghost', { onclick: () => { ui.openApps = null; draw(); } }, 'Done')),
+        h('button.ghost', { onclick: () => { ui.openApps = null; ui.openAppsFor = null; draw(); } }, 'Done')),
     h('div.row', { onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); addPath(); } } },
-      path, h('button', { onclick: addPath }, 'Add')),
-    h('span.dim', {}, 'Closing first asks the apps to close themselves, then after 5 seconds closes any that are left (for example, hidden in the tray).'));
+      path, h('button', { onclick: addPath }, 'Add')));
 }
 
 const folderName = (path) => path.split(/[\\/]/).pop();
@@ -1176,8 +1184,12 @@ const views = {
           h('label.row', {}, h('input', { type: 'checkbox', checked: s.show_in_capture,
             onchange: (e) => { s.show_in_capture = e.target.checked; save(); } }),
             'Show Sidekick windows when sharing the screen')),
-        section('Startup and work apps', '“Start work” opens these apps, “Finish work” closes them.',
+        section('Startup and work apps', '“Start work” opens these apps, “Finish work” and Chill close them.',
           workAppsSettings(s, save)),
+        section('Evening apps', 'Chill and Mix open these. Chill also closes the work apps; Mix keeps them.',
+          appList(s, 'evening_apps', save)),
+        section('Always open', 'Opened with the work and the evening apps and never closed with them. Only Shutdown, which turns the PC off, closes them.',
+          appList(s, 'always_apps', save)),
         section('Meetings', 'EN → UA subtitles and UA → EN pause mode.',
           h('label.col', {}, 'Models folder',
             h('input', { value: s.models_dir, placeholder: ui.snap.meeting.default_models_dir,
