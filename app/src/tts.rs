@@ -34,6 +34,8 @@ pub const VOICES: [&str; 2] = ["en_GB-alan-medium", "en_GB-northern_english_male
 
 enum Job {
     Say(String),
+    /// A sound cue (cues.rs): played unless a reply is being spoken.
+    Cue(PathBuf),
     /// Where Piper lives and which voice to use ("windows": SAPI).
     Configure(PathBuf, String),
 }
@@ -83,6 +85,11 @@ pub fn say(text: &str) {
 
 pub fn stop() {
     say("");
+}
+
+/// Plays a short WAV in turn with the replies: never over one.
+pub fn cue(path: PathBuf) {
+    send(Job::Cue(path));
 }
 
 /// `models`: the folder with `piper/`; `voice`: one of [`VOICES`], or "windows"; `effect`: 0 to 100.
@@ -179,11 +186,19 @@ fn speaker(rx: Receiver<Job>) {
                 piper = None;
                 continue;
             }
+            Job::Cue(path) => {
+                if !speaking() {
+                    play(Some(&path));
+                }
+                continue;
+            }
             Job::Say(text) => text,
         };
-        // Stop whatever is speaking, both engines.
+        // Stop whatever is speaking, both engines. A cue that is playing goes on until the reply is ready.
+        if speaking() {
+            play(None);
+        }
         SPEAKING_UNTIL.store(0, Relaxed);
-        play(None);
         if let Some(sapi) = &sapi {
             let _ = unsafe { sapi.Speak(&HSTRING::new(), (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32, None) };
         }
@@ -236,6 +251,8 @@ fn newer_pending(rx: &Receiver<Job>, models: &mut PathBuf, voice: &mut String, p
                 *piper = None;
             }
             Job::Say(t) => later = Some(t),
+            // A reply is about to play: the cue is late.
+            Job::Cue(_) => {}
         }
     }
     match later {

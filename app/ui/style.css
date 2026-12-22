@@ -483,3 +483,11 @@ button.icon.on { background: rgba(255,255,255,.08); color: #fff; }
 .tasks[data-mode="focus"] .pod { --pod-line: rgba(180,140,255,.35); }
 .tasks[data-mode="off"] .pod.status { opacity: .75; }
 @media (prefers-reduced-motion: reduce) { .pod, .pod-dot { animation: none; } }
+
+/* The Core follows the microphone while listening (--mic, 0 to 1, from the `mic_level` event). */
+:root { --mic: 0; }
+.state-listening .core-wave span { animation: none; transform: scaleY(calc(.15 + var(--mic) * var(--k) * 1.3)); transition: transform 90ms linear; }
+.state-listening .core-glow { animation: none; transform: scale(calc(.9 + var(--mic) * .45)); opacity: calc(.55 + var(--mic) * .45); transition: transform 90ms linear, opacity 90ms linear; }
+.state-listening .core-centre { box-shadow: 0 0 calc(40px + var(--mic) * 90px) rgba(var(--core-rgb), calc(.35 + var(--mic) * .5)); transition: box-shadow 90ms linear; }
+.pod.status.state-listening .pod-dot { animation: none; transform: scale(calc(.8 + var(--mic) * .7)); transition: transform 90ms linear; }
+@media (prefers-reduced-motion: reduce) { .state-listening .core-glow, .pod.status.state-listening .pod-dot { transform: none; } }

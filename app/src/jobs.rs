@@ -13,7 +13,6 @@ use std::{
 
 use chrono::{Datelike, Days, Local, Months, NaiveDateTime, Weekday};
 use tauri::{AppHandle, Emitter, Manager};
-use windows::Win32::{System::Diagnostics::Debug::MessageBeep, UI::WindowsAndMessaging::MB_ICONASTERISK};
 
 use crate::{agent, calendar, chats, db::iso, today, work, App};
 
@@ -48,13 +47,14 @@ pub fn start(handle: AppHandle) {
                 let _ = handle.emit("changed", ());
             }
             scheduled_report(&handle, &app);
+            scheduled_briefing(&handle, &app);
             weekly_export(&app);
         }
     });
 }
 
 fn chime() {
-    let _ = unsafe { MessageBeep(MB_ICONASTERISK) };
+    crate::cues::play(crate::cues::Cue::Alert);
 }
 
 /// The next time of a repeating reminder after `now`; None when it does not repeat.
@@ -191,6 +191,28 @@ fn scheduled_report(handle: &AppHandle, app: &App) {
     }
 }
 
+/// The morning briefing at its time on work days (Monday to Friday), once a day. A PC that wakes
+/// up later in the morning still gets it, until noon.
+fn scheduled_briefing(handle: &AppHandle, app: &App) {
+    let at = app.db().setting("briefing_time").ok().flatten().unwrap_or_default();
+    let Ok(at) = chrono::NaiveTime::parse_from_str(at.trim(), "%H:%M") else { return };
+    let now = Local::now().naive_local();
+    let day = iso(now.date());
+    let last = app.db().setting("briefing_last").ok().flatten().unwrap_or_default();
+    if !briefing_due(now, at, &last) {
+        return;
+    }
+    let _ = app.db().set_setting("briefing_last", &day);
+    if let Err(e) = crate::protocols::start(handle, "morning_briefing") {
+        eprintln!("scheduled briefing: {e}");
+    }
+}
+
+fn briefing_due(now: NaiveDateTime, at: chrono::NaiveTime, last: &str) -> bool {
+    let late = at.max(chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap_or(at));
+    !matches!(now.weekday(), Weekday::Sat | Weekday::Sun) && now.time() >= at && now.time() < late && last != iso(now.date())
+}
+
 fn weekly_export(app: &App) {
     if app.db().setting("chats_export_weekly").ok().flatten().as_deref() != Some("1") {
         return;
@@ -210,6 +232,19 @@ fn weekly_export(app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_briefing_runs_once_on_work_day_mornings() {
+        let t = |s: &str| NaiveDateTime::parse_from_str(s, FMT).unwrap();
+        let nine = chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap();
+        // 2026-12-22 is a Tuesday.
+        assert!(!briefing_due(t("2026-12-22 08:59"), nine, ""));
+        assert!(briefing_due(t("2026-12-22 09:00"), nine, ""));
+        assert!(briefing_due(t("2026-12-22 11:30"), nine, "2026-12-21"));
+        assert!(!briefing_due(t("2026-12-22 11:30"), nine, "2026-12-22"));
+        assert!(!briefing_due(t("2026-12-22 12:00"), nine, ""));
+        assert!(!briefing_due(t("2026-12-26 09:30"), nine, ""));
+    }
 
     fn t(s: &str) -> NaiveDateTime {
         NaiveDateTime::parse_from_str(s, FMT).unwrap()

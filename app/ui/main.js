@@ -1105,6 +1105,8 @@ const views = {
             `Voice commands: hold ${hotkeyLabel(s.voice_hotkey)} and speak`),
           h('label.row', {}, h('input', { type: 'checkbox', checked: s.wake_word, disabled: !s.voice, onchange: (e) => { s.wake_word = e.target.checked; save(); } }),
             'Also listen for “Jarvis, …” all the time (uses the microphone continuously)'),
+          h('label.row', {}, h('input', { type: 'checkbox', checked: s.sound_cues, onchange: (e) => { s.sound_cues = e.target.checked; save(); } }),
+            'Sound cues: when listening starts and ends, a question waits, a protocol finishes, the mode changes'),
           s.voice && h(`span.note${ui.snap.voice.error ? '.bad-text' : '.dim'}`, {}, ui.snap.voice.note || 'Starting…'),
           h('div.row', {},
             h('label.col.grow', {}, 'The assistant’s voice',
@@ -1132,6 +1134,10 @@ const views = {
             h('label.col', {}, 'Write the report every day at', h('input', {
               value: s.report_time, placeholder: 'e.g. 18:30, empty: never', style: 'width:180px',
               onchange: (e) => { s.report_time = e.target.value.trim(); save(); },
+            })),
+            h('label.col', {}, 'Morning briefing on work days at', h('input', {
+              value: s.briefing_time, placeholder: 'e.g. 09:00, empty: never', style: 'width:180px',
+              onchange: (e) => { s.briefing_time = e.target.value.trim(); save(); },
             })),
             h('span.grow'),
             h('button.ghost', { onclick: act(async () => { await call('update_work_items'); toast('Work items updated', true); }) }, 'Update work items now'))),
@@ -1306,6 +1312,14 @@ listen('active', async ({ payload }) => {
     ui.day = ui.snap ? ui.snap.today : ui.day;
   }
   refresh().catch(console.error);
+});
+
+// The microphone's loudness while a command is listened to: the Core and the HUD's dot follow it.
+let micQuiet = 0;
+listen('mic_level', ({ payload }) => {
+  document.documentElement.style.setProperty('--mic', String(payload));
+  clearTimeout(micQuiet);
+  micQuiet = setTimeout(() => document.documentElement.style.setProperty('--mic', '0'), 250);
 });
 
 listen('mode', ({ payload }) => {

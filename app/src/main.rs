@@ -3,6 +3,7 @@
 mod agent;
 mod ant;
 mod apps;
+mod cues;
 mod calendar;
 mod chats;
 mod db;
@@ -118,6 +119,10 @@ struct Settings {
     tts_voice: String,
     /// How much the Piper voice sounds like a machine, 0 to 100.
     voice_effect: u8,
+    /// Short sounds when listening starts and ends, a question waits, a protocol ends.
+    sound_cues: bool,
+    /// When the morning briefing runs by itself on work days, HH:MM; empty: never.
+    briefing_time: String,
 }
 
 impl Settings {
@@ -146,6 +151,8 @@ impl Settings {
             chats_export_weekly: get("chats_export_weekly", "0") == "1",
             tts_voice: get("tts_voice", tts::VOICES[0]),
             voice_effect: get("voice_effect", "40").parse().unwrap_or(40),
+            sound_cues: get("sound_cues", "1") == "1",
+            briefing_time: get("briefing_time", ""),
         }
     }
 
@@ -774,6 +781,13 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Cmd<
         return Err(format!("Report time must look like 18:30, not “{report_time}”"));
     }
     db.set_setting("report_time", report_time).map_err(err)?;
+    let briefing_time = settings.briefing_time.trim();
+    if !briefing_time.is_empty() && chrono::NaiveTime::parse_from_str(briefing_time, "%H:%M").is_err() {
+        return Err(format!("Briefing time must look like 09:00, not “{briefing_time}”"));
+    }
+    db.set_setting("briefing_time", briefing_time).map_err(err)?;
+    db.set_setting("sound_cues", if settings.sound_cues { "1" } else { "0" }).map_err(err)?;
+    cues::set_enabled(settings.sound_cues);
     db.set_setting("calendar_urls", settings.calendar_urls.trim()).map_err(err)?;
     db.set_setting("chats_dir", settings.chats_dir.trim()).map_err(err)?;
     db.set_setting("chats_export_weekly", if settings.chats_export_weekly { "1" } else { "0" }).map_err(err)?;
@@ -977,6 +991,7 @@ fn main() {
             // Off the start: schtasks takes a moment.
             std::thread::spawn(apps::move_autostart);
             tts::configure(models_dir(&handle.state::<App>()), &settings.tts_voice, settings.voice_effect);
+            cues::set_enabled(settings.sound_cues);
             jobs::start(handle.clone());
             // The speech model loads for several seconds: after the window is up.
             let voice_handle = handle.clone();

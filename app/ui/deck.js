@@ -46,7 +46,14 @@ function coreElement(size) {
     svg('g', { class: 'spin-c' }, ring('', 148, 9, '3 9', '.45'), ring('', 128, 2, '60 300', '.9')),
     svg('g', { class: 'spin-d' }, ring('', 110, 1, '18 10', '.5')));
   const bars = h('div.core-wave', {}, [10, 18, 26, 14, 30, 22, 12, 28, 16, 24, 11, 20]
-    .map((v, i) => { const b = h('span'); b.style.height = `${v}px`; b.style.animationDelay = `${i * 0.08}s`; return b; }));
+    .map((v, i) => {
+      const b = h('span');
+      b.style.height = `${v}px`;
+      b.style.animationDelay = `${i * 0.08}s`;
+      // How much this bar follows the microphone while listening.
+      b.style.setProperty('--k', String(v / 30));
+      return b;
+    }));
   const el = h(`div.core${size ? `.${size}` : ''}`, {}, art, h('div.core-glow'), h('div.core-centre'), bars);
   return el;
 }

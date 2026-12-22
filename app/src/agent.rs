@@ -165,6 +165,7 @@ pub fn confirm(handle: &AppHandle, what: &str) -> bool {
     let question = format!("Should I {head}?");
     let shown = if detail.trim().is_empty() { question.clone() } else { format!("{question}\n{}", detail.trim()) };
     update(handle, |v| v.confirm = Some(shown));
+    crate::cues::play(crate::cues::Cue::Authorize);
     tts::say(&format!("{question} Say yes or no."));
     let yes = rx.recv_timeout(CONFIRM_WAIT).unwrap_or(false);
     lock(&handle.state::<App>().assistant.answer).take();
@@ -220,6 +221,7 @@ pub fn submit_with(handle: &AppHandle, text: String, shown: &str) {
             }
             Err(e) => {
                 log(&handle, "error", &e);
+                crate::cues::play(crate::cues::Cue::Error);
                 tts::say(&e);
                 Turn { text: e, error: true, ..Turn::default() }
             }

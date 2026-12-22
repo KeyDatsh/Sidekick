@@ -105,6 +105,7 @@ pub fn set_mode(handle: &AppHandle, mode: &str) -> Result<(), String> {
         }
     }
     let _ = handle.emit("mode", self::mode(&app));
+    crate::cues::play(crate::cues::Cue::Mode);
     Ok(())
 }
 
@@ -187,8 +188,12 @@ pub fn start(handle: &AppHandle, id: &str) -> Result<&'static str, String> {
                 }
             }
         });
-        if let Err(e) = result {
-            agent::announce(&handle, &e);
+        match result {
+            Ok(()) => crate::cues::play(crate::cues::Cue::Done),
+            Err(e) => {
+                crate::cues::play(crate::cues::Cue::Error);
+                agent::announce(&handle, &e);
+            }
         }
         let _ = handle.emit("changed", ());
     });

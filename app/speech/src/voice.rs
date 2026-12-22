@@ -23,6 +23,8 @@ use crate::{
 
 /// After "Jarvis" alone, how long the next phrase counts as the command.
 const AWAKE: Duration = Duration::from_secs(8);
+/// How often the microphone's loudness is sent while listening, for the Core to follow.
+const LEVEL_EVERY: Duration = Duration::from_millis(70);
 
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -36,6 +38,17 @@ enum Msg<'a> {
     Heard { text: &'a str, other: &'a str, wake: bool },
     /// The wake word alone: listening for the command.
     Awake,
+    /// How loud the microphone is while a command is being listened to, 0 to 1.
+    Level { level: f32 },
+}
+
+/// Loudness of 16 kHz samples, 0 to 1: -50 dBFS and below is 0, -10 dBFS and above is 1.
+pub fn level(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
+    ((20.0 * rms.max(1e-6).log10() + 50.0) / 40.0).clamp(0.0, 1.0)
 }
 
 /// The command after the wake word, if `text` starts with it: Some("") for the wake word alone.
@@ -74,6 +87,8 @@ pub fn run(models: &Path, mic: &Source, tx: Sender<Event>, rx: Receiver<Event>) 
     let mut seg = Segmenter::default();
     let mut wake = false;
     let mut awake_until: Option<Instant> = None;
+    let mut loud: Vec<f32> = vec![];
+    let mut level_at = Instant::now();
     loop {
         let mut events = vec![];
         match rx.recv_timeout(IDLE) {
@@ -82,11 +97,19 @@ pub fn run(models: &Path, mic: &Source, tx: Sender<Event>, rx: Receiver<Event>) 
             Err(RecvTimeoutError::Disconnected) => return Err("The microphone stopped: was it unplugged?".into()),
         }
         events.extend(rx.try_iter());
+        if level_at.elapsed() >= LEVEL_EVERY && !loud.is_empty() {
+            send(Msg::Level { level: (level(&loud) * 100.0).round() / 100.0 });
+            loud.clear();
+            level_at = Instant::now();
+        }
         let mut finished = vec![];
         for event in events {
             match event {
                 Event::Mic(chunk) => {
                     let s = to16k.push(&chunk)?;
+                    if held.held.is_some() || awake_until.is_some_and(|t| Instant::now() < t) {
+                        loud.extend_from_slice(&s);
+                    }
                     held.push(&s);
                     if wake {
                         seg.push(&s);
@@ -151,7 +174,17 @@ pub fn run(models: &Path, mic: &Source, tx: Sender<Event>, rx: Receiver<Event>) 
 
 #[cfg(test)]
 mod tests {
-    use super::after_wake;
+    use super::{after_wake, level};
+
+    #[test]
+    fn loudness_runs_from_silence_to_shouting() {
+        assert_eq!(level(&[]), 0.0);
+        assert_eq!(level(&[0.0; 160]), 0.0);
+        let speech: Vec<f32> = (0..1600).map(|i| 0.05 * (i as f32 * 0.2).sin()).collect();
+        let l = level(&speech);
+        assert!(l > 0.4 && l < 0.8, "{l}");
+        assert_eq!(level(&[0.9; 160]), 1.0);
+    }
 
     #[test]
     fn the_wake_word_starts_a_command() {

@@ -157,11 +157,18 @@ The app is Tauri v2 with a plain-JS UI (`ui/main.js`, `ui/style.css`). The backe
 - **Deck.** Mode switches in the top bar; a Protocols panel in the left column, which shows the steps of the one running.
 - **Config.** "HUD and subtitles" sets the HUD corner and monitor and the opacity. Layout mode now moves only the subtitles, which follow the call's monitor.
 
-Next: sound cues, a mic-reactive Core, and protocols started on time (morning briefing at a set hour).
+**Stage 4 — sound and time: done (2026-12-23).**
+- **Sound cues** (`src/cues.rs`). Seven short synthesized tones: listen, heard, authorize, done, error, mode, alert. Reminders use the alert tone instead of the Windows beep.
+  - They are played by the voice's own thread, so a cue never cuts off a reply, and a reply cuts off a cue.
+  - On by default; turned off under Config → Voice.
+- **Mic-reactive Core.** While listening, the speech worker sends the microphone's loudness (`mic_level`, about 14 times a second). The Core's glow and waveform and the HUD's dot follow it.
+- **Morning briefing on time.** Config → Automation sets the time. It runs Monday to Friday, once a day, until noon if the PC wakes later.
+
+Next ideas: shutdown on time, a mode-aware Core colour, and voice "stop" during a protocol.
 
 ## Open design questions
 
 1. **Deck size.** Should the Deck cover the whole screen, or float as a large centred panel over a blurred desktop?
 2. **Missions on the Deck.** A list, or orbiting nodes around the Core?
 3. ~~Where the HUD pods dock.~~ Settled: a chosen corner and monitor (Config).
-4. **The Core's form.** Rings only, or a more organic orb that reacts to sound?
+4. ~~The Core's form.~~ Rings, with an orb and waveform that follow the microphone.

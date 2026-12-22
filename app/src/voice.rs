@@ -28,6 +28,7 @@ enum Msg {
         wake: bool,
     },
     Awake,
+    Level { level: f32 },
     Error { message: String },
 }
 
@@ -127,6 +128,11 @@ pub fn start(handle: &AppHandle, models: PathBuf, mic: &str, wake: bool) -> Resu
 }
 
 fn on_message(handle: &AppHandle, generation: u64, msg: Msg) {
+    // Many a second: straight to the windows, without the lock.
+    if let Msg::Level { level } = msg {
+        let _ = handle.emit("mic_level", level);
+        return;
+    }
     let app = handle.state::<App>();
     let mut inner = app.voice.lock();
     if inner.generation != generation {
@@ -146,6 +152,7 @@ fn on_message(handle: &AppHandle, generation: u64, msg: Msg) {
             let note = format!("Listening on {mic}{}", if wake { ". Say “Jarvis, …”" } else { "" });
             set_status(handle, &mut inner, Status { running: true, ready: true, note, error: false });
         }
+        Msg::Level { .. } => {}
         Msg::Error { message } => set_status(handle, &mut inner, Status { running: true, ready: false, note: message, error: true }),
         Msg::Hearing { text } => {
             drop(inner);
@@ -158,6 +165,9 @@ fn on_message(handle: &AppHandle, generation: u64, msg: Msg) {
         }
         Msg::Heard { text, other, wake } => {
             drop(inner);
+            if wake {
+                crate::cues::play(crate::cues::Cue::Heard);
+            }
             agent::set_listening(handle, None);
             if text.trim().is_empty() {
                 if !wake {
@@ -235,6 +245,9 @@ pub fn key(handle: &AppHandle, down: bool) {
     let (running, ready) = (inner.status.running, inner.status.ready);
     let sent = ready && send(&mut inner, if down { "listen_down" } else { "listen_up" });
     drop(inner);
+    if sent {
+        crate::cues::play(if down { crate::cues::Cue::Listen } else { crate::cues::Cue::Heard });
+    }
     if down {
         if sent {
             agent::set_listening(handle, Some(String::new()));
