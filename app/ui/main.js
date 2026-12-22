@@ -4,7 +4,7 @@
 
 const { invoke } = window.__TAURI__.core;
 const { listen, emit } = window.__TAURI__.event;
-// Which window this page is in: 'tasks' (today's tasks, see-through), 'control' (the Command Deck, deck.js),
+// Which window this page is in: 'tasks' (the Ambient HUD, hud.js), 'control' (the Command Deck, deck.js),
 // 'meeting' (subtitles, see-through). See window.rs.
 const ROLE = window.__TAURI__.window.getCurrentWindow().label;
 const CONTROL = ROLE === 'control';
@@ -160,7 +160,7 @@ function draw() {
     drawDeck(HOME_VIEWS.includes(ui.view) ? null : views[ui.view]());
     deck.shell.input.toggleAttribute('data-focus', HOME_VIEWS.includes(ui.view) && !ui.snap.assistant.confirm);
   } else {
-    const view = ROLE === 'tasks' ? tasksOverlay : meetingOverlay;
+    const view = ROLE === 'tasks' ? hudOverlay : meetingOverlay;
     root.replaceChildren(...view().filter(Boolean), ...[moveMenu()].filter(Boolean));
   }
   const opened = root.querySelector('.menu button');
@@ -289,19 +289,6 @@ function meetingOverlay() {
     pauseCard(),
     h('div.row', {}, meetingNote() || h('span.grow'), h('span.dim', {}, `${hotkeyLabel(ui.snap.settings.toggle_hotkey)}: controls`)),
     layoutHint(),
-  ];
-}
-
-function tasksOverlay() {
-  const tasks = ui.snap.today_tasks;
-  const open = tasks.filter((t) => !t.done);
-  return [
-    assistantCard(),
-    h('div.row', {}, h('b.grow', {}, `Today · ${tasks.length - open.length} of ${tasks.length} done`),
-      h('span.muted', {}, dayShort(ui.snap.today))),
-    h('div.scroll', {}, open.map((t) =>
-      h('div.row', {}, h(`span.dot${t.started ? '' : '.idle'}`), h('span.grow.clip', {}, t.title), h('span.muted', {}, projectLabel(t.project_id))))),
-    layoutHint() || h('div.muted', {}, `${hotkeyLabel(ui.snap.settings.toggle_hotkey)}: controls. The mouse passes through this window.`),
   ];
 }
 
@@ -688,7 +675,7 @@ function askAssistant(text) {
   invoke('ask_assistant', { text }).catch(console.error);
 }
 
-// Recent assistant news shows on the tasks window for a while.
+// Recent assistant news shows on the HUD for a while.
 const CARD_SHOWN_MS = 25_000;
 ui.turnSeenAt = 0;
 
@@ -714,20 +701,6 @@ function confirmBox(question) {
 
 function listeningLine(heard) {
   return h('div.row.listening', {}, h('span.dot.live'), h('span.grow', {}, heard || 'Listening…'));
-}
-
-// The card on the tasks window: listening, working, a question, or the latest reply.
-function assistantCard() {
-  const a = ui.snap.assistant;
-  if (!a) return null;
-  if (a.listening !== null && a.listening !== undefined) return h('div.card.assistant', {}, listeningLine(a.listening));
-  if (a.confirm) return confirmBox(a.confirm);
-  if (a.busy) {
-    return h('div.card.assistant', {}, h('span.muted', {}, a.steps.length ? `${a.steps.at(-1)}…` : 'Thinking…'));
-  }
-  const last = a.turns.at(-1);
-  if (!last || last.me || Date.now() - ui.turnSeenAt > CARD_SHOWN_MS) return null;
-  return h('div.card.assistant', {}, assistantTurn(last));
 }
 
 const views = {
@@ -1176,13 +1149,20 @@ const views = {
           h('div.row', {}, h('span.grow'),
             h('button.ghost', { onclick: act(async () => { await call('request_chats_export'); toast('Claude Code is requesting the export in Chrome. It takes about 15 minutes.', true); }) },
               'Request an export now'))),
-        section('Windows', 'Today’s tasks and the meeting subtitles stay on top of everything, semi-transparent, and the mouse passes through them. ' +
-          'Resize this control window by dragging its edges.',
-          h('label.col', {}, 'Opacity of the task and meeting windows', slider('opacity', '--opacity')),
+        section('HUD and subtitles', 'The HUD’s pods (status, the assistant, protocols, reminders, missions) and the meeting subtitles ' +
+          'stay on top of everything, semi-transparent, and the mouse passes through them.',
+          h('div.row', {},
+            h('label.col.grow', {}, 'HUD corner', h('select', { onchange: (e) => { s.hud_corner = e.target.value; save(); } },
+              [['top-right', 'Top right'], ['top-left', 'Top left'], ['bottom-right', 'Bottom right'], ['bottom-left', 'Bottom left']]
+                .map(([v, label]) => h('option', { value: v, selected: s.hud_corner === v }, label)))),
+            h('label.col.grow', {}, 'HUD monitor', h('select', { onchange: (e) => { s.hud_monitor = e.target.value; save(); } },
+              h('option', { value: '', selected: !s.hud_monitor }, 'Main monitor'),
+              ui.snap.monitors.map((m, i) => h('option', { value: m, selected: s.hud_monitor === m }, `Monitor ${i + 1} · ${m.replace(/^\\\\.\\/, '')}`))))),
+          h('label.col', {}, 'Opacity of the pods and subtitles', slider('opacity', '--opacity')),
           h('div.row', {},
             h(`button${ui.layout ? '.primary' : ''}`, { onclick: () => call('set_layout', { on: !ui.layout }).catch(console.error) },
-              ui.layout ? 'Done' : 'Resize and move the task and meeting windows'),
-            ui.layout && h('span.dim.grow', {}, 'Drag the windows with the mouse; the edges resize them.')),
+              ui.layout ? 'Done' : 'Move and resize the subtitles'),
+            ui.layout && h('span.dim.grow', {}, 'Drag the subtitles window with the mouse; its edges resize it. During a call it moves to the call’s monitor.')),
           h('label.row', {}, h('input', { type: 'checkbox', checked: s.show_in_capture,
             onchange: (e) => { s.show_in_capture = e.target.checked; save(); } }),
             'Show Sidekick windows when sharing the screen')),
@@ -1328,6 +1308,25 @@ listen('active', async ({ payload }) => {
   refresh().catch(console.error);
 });
 
+listen('mode', ({ payload }) => {
+  if (!ui.snap) return;
+  ui.snap.mode = payload;
+  if (CONTROL && deck.shell) paintModes();
+  else draw();
+});
+
+listen('protocol', ({ payload }) => {
+  if (!ui.snap) return;
+  ui.snap.protocol = payload;
+  if (CONTROL && deck.shell) paintLeft();
+  else if (ROLE === 'tasks') draw();
+});
+
+// A protocol shows its result in a module of the deck (the debrief: the report).
+listen('open_view', ({ payload }) => {
+  if (CONTROL && ui.active && ui.snap) go(payload);
+});
+
 listen('layout', ({ payload }) => {
   ui.layout = payload.on;
   if (ui.snap && (!CONTROL || ui.view === 'settings')) draw();
@@ -1338,4 +1337,6 @@ if (!CONTROL) listen('changed', () => refresh().catch(console.error));
 
 // Midnight: tasks carry over and the summary changes even if nobody touches the window.
 setInterval(() => { if (!CONTROL || !ui.active) refresh().catch(console.error); }, 60_000);
+// The HUD's clock and countdowns.
+if (ROLE === 'tasks') setInterval(() => ui.snap && draw(), 15_000);
 refresh().catch(console.error);

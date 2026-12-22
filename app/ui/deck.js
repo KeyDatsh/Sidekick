@@ -97,6 +97,7 @@ function deckShell() {
   s.clock = h('div.clock');
   s.date = h('div.clock-date');
   s.nav = h('nav.deck-nav', { ariaLabel: 'Deck modules' });
+  s.modes = h('div.modes', { role: 'group', ariaLabel: 'Mode' });
   s.status = h('span.deck-status', {}, 'SK-01 · ONLINE');
   s.left = h('div.deck-side.left');
   s.ops = h('div');
@@ -123,6 +124,7 @@ function deckShell() {
   s.root = h('div.deck', {},
     h('header.topbar', {},
       h('div.brand', {}, h('span.brand-name', {}, 'SIDEKICK'), s.status),
+      s.modes,
       h('div.topline'),
       s.nav,
       h('div.clock-box', {}, s.clock, s.date)),
@@ -147,6 +149,7 @@ function drawDeck(module) {
   const home = HOME_VIEWS.includes(ui.view);
   s.root.classList.toggle('module-open', !home);
   paintNav();
+  paintModes();
   paintLeft();
   if (home) {
     paintHome();
@@ -173,6 +176,20 @@ function paintNav() {
     { onclick: () => go(view), ariaCurrent: current === view ? 'page' : 'false' }, text)));
 }
 
+// Work, Focus, Meeting, Off duty: how much Sidekick shows and interrupts (protocols.rs).
+function paintModes() {
+  const s = deck.shell;
+  const m = ui.snap.mode || { mode: 'work' };
+  const left = m.mode === 'focus' && m.focus_until
+    ? Math.max(0, Math.round((new Date(m.focus_until.replace(' ', 'T')) - Date.now()) / 60_000)) : null;
+  s.modes.replaceChildren(...[['work', 'Work'], ['focus', 'Focus'], ['meeting', 'Meeting'], ['off', 'Off']].map(([mode, text]) =>
+    h(`button.mode${m.mode === mode ? '.on' : ''}.mode-${mode}`, {
+      ariaPressed: String(m.mode === mode),
+      title: { work: 'Everything shown', focus: '50 minutes: the HUD dims and reminders wait', meeting: 'Subtitles and the Core', off: 'Off duty: the clock and what is due now' }[mode],
+      onclick: () => call('set_mode', { mode }).catch(console.error),
+    }, mode === 'focus' && left !== null ? `Focus ${left}m` : text)));
+}
+
 function paintClock() {
   const s = deck.shell;
   if (!s) return;
@@ -187,7 +204,7 @@ function paintLeft() {
   const tasks = ui.snap.today_tasks;
   const open = tasks.filter((t) => !t.done).sort((a, b) => Number(b.started) - Number(a.started));
   const done = tasks.filter((t) => t.done);
-  const shown = [...open, ...done].slice(0, 7);
+  const shown = [...open, ...done].slice(0, 5);
   const mission = (t) => h(`div.mission${t.done ? '.done' : t.started ? '.live' : ''}`, {},
     h('button.mission-check', {
       title: t.done ? 'Reopen' : 'Mark done', ariaLabel: t.done ? `Reopen ${t.title}` : `Mark ${t.title} done`,
@@ -200,7 +217,22 @@ function paintLeft() {
     h('div.missions', {}, shown.map(mission),
       !tasks.length && h('span.hud-empty', {}, 'No missions today. Type one below, or say “add a task…”.'),
       tasks.length > shown.length && h('button.hud-link', { onclick: () => go('tasks') }, `+ ${tasks.length - shown.length} more`)));
-  s.left.replaceChildren(missions, timelinePanel(), memoryPanel());
+  s.left.replaceChildren(missions, protocolsPanel(), timelinePanel(), memoryPanel());
+}
+
+// The protocols: a button each, or the steps of the one running (and for a while after it ends).
+function protocolsPanel() {
+  const p = ui.snap.protocol;
+  const recent = p && (p.running || Date.now() - (deck.protocolEndedAt ||= Date.now()) < PROTOCOL_SHOWN_MS);
+  if (p?.running) deck.protocolEndedAt = 0;
+  if (recent) {
+    if (!p.running) setTimeout(() => ui.snap && deck.shell && paintLeft(), PROTOCOL_SHOWN_MS + 100);
+    return hudPanel(`protocol-run${p.failed ? '.failed' : ''}`, `Protocol · ${p.name}`, p.running ? 'Running' : p.failed ? 'Failed' : 'Done',
+      h('div.proto-steps', {}, p.steps.map((st) => h(`div.proto-step.${st.state}`, {},
+        h('span.proto-mark'), h('span.proto-label', {}, st.label), st.note && h('span.proto-note', { title: st.note }, st.note)))));
+  }
+  return hudPanel('', 'Protocols', null, h('div.proto-grid', {}, (ui.snap.protocols || []).map((pr) =>
+    h('button.proto-btn', { title: pr.about, onclick: () => call('run_protocol', { id: pr.id }).catch(console.error) }, pr.name))));
 }
 
 function timelinePanel() {

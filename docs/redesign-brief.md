@@ -141,11 +141,27 @@ The app is Tauri v2 with a plain-JS UI (`ui/main.js`, `ui/style.css`). The backe
   - `work::Folder::last_active`.
 - **Fonts.** Rajdhani and JetBrains Mono are bundled in `ui/fonts` (SIL OFL).
 
-Next: stage 2, the Ambient HUD (merge the tasks and meeting windows into pods), then protocols, then sound cues and a mic-reactive Core.
+**Stages 2–3 — Ambient HUD, modes and protocols: done (2026-12-22).**
+- **Backend.** `src/protocols.rs`, from the `hud-redesign` branch.
+  - Modes: Work, Focus (50 minutes; reminders wait), Meeting (set while a meeting runs, then back), Off duty.
+  - Six protocols: Morning briefing, Start work, Focus 50, Meeting prep, Debrief, Shutdown. Each runs its steps on its own thread and reports them through the `protocol` event.
+  - The assistant can run these through the `set_mode` and `run_protocol` tools.
+- **The HUD.** The `tasks` window is docked to a corner of the chosen monitor, at full work-area height. Its page (`ui/hud.js`) stacks pods from the docked edge:
+  - status: Core dot, progress ring, clock, mode or focus countdown, the mission in progress, the next event;
+  - the assistant: listening, working, an authorization, or the latest reply for a while;
+  - the protocol running, with its steps;
+  - reminders due within the hour;
+  - missions, in work mode only.
+  
+  Focus trims the HUD to the status pod. Off duty shows only the status and the assistant.
+- **Deck.** Mode switches in the top bar; a Protocols panel in the left column, which shows the steps of the one running.
+- **Config.** "HUD and subtitles" sets the HUD corner and monitor and the opacity. Layout mode now moves only the subtitles, which follow the call's monitor.
+
+Next: sound cues, a mic-reactive Core, and protocols started on time (morning briefing at a set hour).
 
 ## Open design questions
 
 1. **Deck size.** Should the Deck cover the whole screen, or float as a large centred panel over a blurred desktop?
 2. **Missions on the Deck.** A list, or orbiting nodes around the Core?
-3. **Where the HUD pods dock.** Top right (as drawn), or follow the active monitor?
+3. ~~Where the HUD pods dock.~~ Settled: a chosen corner and monitor (Config).
 4. **The Core's form.** Rings only, or a more organic orb that reacts to sound?
