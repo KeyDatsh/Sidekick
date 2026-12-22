@@ -2,7 +2,9 @@
 //!
 //! A mode says how much Sidekick shows and interrupts: `work` (everything), `focus` (the HUD dims to
 //! the Core and one mission; reminders wait until the focus block ends), `meeting` (subtitles and
-//! the Core; set while a meeting runs) and `off` (off duty: the clock and what is due now).
+//! the Core; set while a meeting runs), `mix` (work and evening together: a calmer HUD with the top
+//! missions), `chill` (after work: no missions, the evening's own colour; reminders still come) and
+//! `off` (off duty: the clock and what is due now).
 //!
 //! A protocol is a named routine of steps, started by voice, by the Deck or on time: open the work
 //! apps, change the mode, then let the assistant read and say what matters. Each step shows in the
@@ -19,7 +21,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{agent, apps, calendar, db::iso, today, tts, App, Settings};
 
-pub const MODES: [&str; 4] = ["work", "focus", "meeting", "off"];
+pub const MODES: [&str; 6] = ["work", "focus", "mix", "chill", "meeting", "off"];
 /// How long a focus block lasts unless asked otherwise.
 pub const FOCUS_MINUTES: i64 = 50;
 const FMT: &str = "%Y-%m-%d %H:%M";
@@ -31,13 +33,14 @@ pub struct Protocol {
     pub about: &'static str,
 }
 
-pub const PROTOCOLS: [Protocol; 6] = [
+pub const PROTOCOLS: [Protocol; 7] = [
     Protocol { id: "morning_briefing", name: "Morning briefing", about: "Today's missions, meetings, reminders and what Claude Code did since yesterday." },
     Protocol { id: "start_work", name: "Start work", about: "Work mode, opens the work apps, then the briefing." },
     Protocol { id: "focus", name: "Focus 50", about: "Focus mode for 50 minutes: the HUD dims and reminders wait." },
     Protocol { id: "meeting_prep", name: "Meeting prep", about: "What to know before the next meeting in the calendar." },
     Protocol { id: "debrief", name: "Debrief", about: "Writes today's report and reads it out, per client, for approval." },
     Protocol { id: "shutdown", name: "Shutdown", about: "Closes the work apps and goes off duty." },
+    Protocol { id: "chill", name: "Chill", about: "After work: chill mode, and a short word on how the day went." },
 ];
 
 #[derive(Serialize, Clone, Default, Debug)]
@@ -128,6 +131,8 @@ pub fn label(mode: &str) -> &'static str {
         "focus" => "Focus",
         "meeting" => "Meeting",
         "off" => "Off duty",
+        "mix" => "Mix",
+        "chill" => "Chill",
         _ => "Work",
     }
 }
@@ -161,6 +166,17 @@ pub fn reminders_wait(app: &App) -> bool {
     mode(app).mode == "focus"
 }
 
+/// The Chill protocol's word on the day, spoken: no Claude call, it should be instant.
+pub fn wrap_up(done: usize, total: usize) -> String {
+    let day = match (done, total) {
+        (_, 0) => "No missions were set today.".to_owned(),
+        (d, t) if d == t => format!("All {t} missions done today. Nice work."),
+        (0, t) => format!("None of the {t} missions got done today; they will be there tomorrow."),
+        (d, t) => format!("{d} of {t} missions done today; the rest carry over to tomorrow."),
+    };
+    format!("Chill mode. {day} Enjoy your evening.")
+}
+
 // Protocols
 
 /// Starts a protocol on its own thread. Errors: no such protocol, or one is running already.
@@ -173,6 +189,7 @@ pub fn start(handle: &AppHandle, id: &str) -> Result<&'static str, String> {
         "meeting_prep" => vec!["Find the next meeting", "Look up what is known", "Brief"],
         "debrief" => vec!["Write the report", "Read it out"],
         "shutdown" => vec!["Close the work apps", "Off duty"],
+        "chill" => vec!["Chill mode", "Wrap up the day"],
         _ => vec![],
     };
     {
@@ -352,7 +369,37 @@ fn run(handle: &AppHandle, id: &str) -> Result<(), String> {
                 Ok(String::new())
             })?;
         }
+        "chill" => {
+            step(handle, 0, || set_mode(handle, "chill").map(|()| String::new()))?;
+            step(handle, 1, || {
+                let tasks = app.db().tasks(Some(&iso(today()))).map_err(|e| e.to_string())?;
+                let done = tasks.iter().filter(|t| t.done).count();
+                let line = wrap_up(done, tasks.len());
+                tts::say(&line);
+                Ok(format!("{done} of {} missions done", tasks.len()))
+            })?;
+        }
         _ => return Err(format!("No protocol named {id}")),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_evening_wrap_up_counts_the_day() {
+        assert_eq!(wrap_up(3, 3), "Chill mode. All 3 missions done today. Nice work. Enjoy your evening.");
+        assert!(wrap_up(1, 4).contains("1 of 4 missions done"));
+        assert!(wrap_up(0, 2).contains("None of the 2"));
+        assert!(wrap_up(0, 0).contains("No missions"));
+    }
+
+    #[test]
+    fn every_mode_has_a_label() {
+        for m in MODES {
+            assert!(m == "work" || label(m) != "Work", "{m}");
+        }
+    }
 }

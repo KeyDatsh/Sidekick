@@ -39,7 +39,9 @@ function hudState() {
   return 'idle';
 }
 
-const MODE_LABEL = { work: 'Work', focus: 'Focus', meeting: 'Meeting', off: 'Off duty' };
+const MODE_LABEL = { work: 'Work', focus: 'Focus', mix: 'Mix', chill: 'Chill', meeting: 'Meeting', off: 'Off duty' };
+// Modes that leave work out of sight: no mission in progress, no missions pod.
+const RESTING = ['chill', 'off'];
 
 function hudPod(cls, ...children) {
   return h(`section.pod${cls ? `.${cls}` : ''}`, {}, ...children);
@@ -64,7 +66,7 @@ function statusPod() {
       h('div.pod-top', {}, h('span.pod-clock', {}, clockText(now)),
         h(`span.pod-mode.mode-${mode}`, {}, focusLeft !== null ? `Focus · ${focusLeft} min left` : MODE_LABEL[mode] || mode),
         tasks.length > 0 && h('span.pod-count', {}, `${done}/${tasks.length}`)),
-      live && mode !== 'off' && h('div.pod-line', {}, h('span.pod-key', {}, 'Now'), h('span.pod-text', {}, live.title)),
+      live && !RESTING.includes(mode) && h('div.pod-line', {}, h('span.pod-key', {}, 'Now'), h('span.pod-text', {}, live.title)),
       next && h('div.pod-line.event', {}, h('span.pod-key', {}, clockText(new Date(next.start))),
         h('span.pod-text', {}, next.title), h('span.pod-until', {},
           new Date(next.start) <= now ? 'now' : until(new Date(next.start))))));
@@ -117,13 +119,13 @@ function reminderPods() {
     .map(({ r, at }) => hudPod('reminder', h('div.pod-label', {}, `Reminder · ${clockText(at)}`), h('div.pod-say', {}, r.text)));
 }
 
-function missionsPod() {
+function missionsPod(max = 5) {
   const open = ui.snap.today_tasks.filter((t) => !t.done).sort((a, b) => Number(b.started) - Number(a.started));
   if (!open.length) return null;
   return hudPod('missions', h('div.pod-label', {}, 'Missions'),
-    open.slice(0, 5).map((t) => h(`div.pod-mission${t.started ? '.live' : ''}`, {}, h('span.pod-mark'),
+    open.slice(0, max).map((t) => h(`div.pod-mission${t.started ? '.live' : ''}`, {}, h('span.pod-mark'),
       h('span.pod-text', {}, t.title), h('span.pod-project', {}, projectLabel(t.project_id)))),
-    open.length > 5 && h('div.pod-hint', {}, `+ ${open.length - 5} more`));
+    open.length > max && h('div.pod-hint', {}, `+ ${open.length - max} more`));
 }
 
 // The page of the `tasks` window.
@@ -135,6 +137,8 @@ function hudOverlay() {
   const pods = [statusPod(), protocolPod(), assistantPod()];
   if (mode !== 'off') pods.push(...reminderPods());
   if (mode === 'work') pods.push(missionsPod());
+  // Mix: work and evening together, so only the top three.
+  if (mode === 'mix') pods.push(missionsPod(3));
   const shown = pods.filter(Boolean);
   // Stacked from the docked edge outwards: from the bottom, the first pod is the lowest.
   return corner.startsWith('bottom') ? shown.reverse() : shown;

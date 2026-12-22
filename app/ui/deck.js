@@ -192,10 +192,14 @@ function paintModes() {
   s.root.classList.add(`mode-${m.mode}`);
   const left = m.mode === 'focus' && m.focus_until
     ? Math.max(0, Math.round((new Date(m.focus_until.replace(' ', 'T')) - Date.now()) / 60_000)) : null;
-  s.modes.replaceChildren(...[['work', 'Work'], ['focus', 'Focus'], ['meeting', 'Meeting'], ['off', 'Off']].map(([mode, text]) =>
+  s.modes.replaceChildren(...[['work', 'Work'], ['focus', 'Focus'], ['mix', 'Mix'], ['chill', 'Chill'], ['meeting', 'Meeting'], ['off', 'Off']].map(([mode, text]) =>
     h(`button.mode${m.mode === mode ? '.on' : ''}.mode-${mode}`, {
       ariaPressed: String(m.mode === mode),
-      title: { work: 'Everything shown', focus: '50 minutes: the HUD dims and reminders wait', meeting: 'Subtitles and the Core', off: 'Off duty: the clock and what is due now' }[mode],
+      title: {
+        work: 'Everything shown', focus: '50 minutes: the HUD dims and reminders wait',
+        mix: 'Work and evening together: a calmer HUD with the top missions', chill: 'After work: no missions, just the evening',
+        meeting: 'Subtitles and the Core', off: 'Off duty: the clock and what is due now',
+      }[mode],
       onclick: () => call('set_mode', { mode }).catch(console.error),
     }, mode === 'focus' && left !== null ? `Focus ${left}m` : text)));
 }

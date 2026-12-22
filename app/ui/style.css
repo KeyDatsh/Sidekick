@@ -508,3 +508,21 @@ button.icon.on { background: rgba(255,255,255,.08); color: #fff; }
 .pod-stepline.stopped::before { content: "■ "; color: var(--amber, #ffb547); }
 .control button.proto-btn.proto-stop { margin-top: 10px; width: 100%; text-align: center; border-color: rgba(255,181,71,.5); color: #ffcf8a; }
 .control button.proto-btn.proto-stop:hover { background: rgba(255,181,71,.14); border-color: #ffb547; }
+
+/* Chill (after work): rose. Mix (work and evening together): the cyan Core with rose rings. */
+.deck.mode-chill:not(.state-authorize):not(.state-alert) { --core: #ff7ad9; --core-rgb: 255, 122, 217; }
+.deck.mode-chill.state-idle .core-art g { animation-duration: 90s; }
+.deck.mode-mix:not(.state-authorize):not(.state-alert) .spin-b,
+.deck.mode-mix:not(.state-authorize):not(.state-alert) .spin-d { color: #ff7ad9; }
+.deck.mode-mix:not(.state-authorize):not(.state-alert) .core-glow {
+  background: radial-gradient(circle, rgba(79, 216, 255, .5), rgba(255, 122, 217, .22) 55%, rgba(255, 122, 217, 0) 72%); }
+.control button.mode.mode-chill.on { box-shadow: inset 0 -2px 0 #ff7ad9; }
+.control button.mode.mode-mix.on { box-shadow: inset 0 -2px 0 #4fd8ff, inset 0 -4px 0 #ff7ad9; }
+.pod-mode.mode-chill { color: #ffb0ea; }
+.pod-mode.mode-mix { color: #d7c4ff; }
+.tasks[data-mode="chill"] .pod { --pod-line: rgba(255, 122, 217, .38); }
+.tasks[data-mode="chill"] .pod::before { border-color: #ff7ad9; }
+.tasks[data-mode="chill"] .pod-core { color: #ff7ad9; }
+.tasks[data-mode="chill"] .pod-dot { background: radial-gradient(circle, #fff 0, #ff7ad9 45%, rgba(255,122,217,0) 75%); }
+.tasks[data-mode="mix"] .pod { --pod-line: rgba(255, 122, 217, .3); }
+.tasks[data-mode="mix"] .pod-ring circle:last-child { color: #ff7ad9; stroke: #ff7ad9; }

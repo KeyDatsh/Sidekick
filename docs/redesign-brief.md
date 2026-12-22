@@ -174,6 +174,13 @@ The app is Tauri v2 with a plain-JS UI (`ui/main.js`, `ui/style.css`). The backe
 - **Shutdown on time.** Config → Automation, "Offer to shut down at". On work days, after that hour, Sidekick asks once: only "yes" closes the work apps and goes off duty; no answer is no.
 - **The mode's colour.** The Core, the Deck and the HUD's dot take the mode's colour: Work cyan, Focus violet, Meeting teal, Off duty steel. An authorization (amber) or an alert (red) still wins. Off duty and idle, the rings barely turn.
 
+**Stage 6 — evening modes: done (2026-12-23).**
+- **Chill** (rose): after work. No missions on the HUD and no mission in progress; reminders still come. The rings turn slowly.
+  - The **Chill** protocol switches to it and says how the day went ("1 of 4 missions done today…"), instantly, without a Claude call.
+- **Mix** (cyan Core, rose rings): work and evening together. The HUD keeps the top three missions and the reminders.
+- The assistant's `set_mode` tool knows both modes.
+- Tested end to end on test data: Shutdown (closed the test work app, then Off duty), Chill, Mix.
+
 The redesign brief is complete. Not verified by ear or live: the cues, the scheduled briefing and shutdown, and the protocols Meeting prep, Debrief and Shutdown.
 
 ## Open design questions
