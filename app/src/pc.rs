@@ -296,15 +296,23 @@ if (-not $app) {
   [Console]::Error.WriteLine("No app named '$($env:SK_NAME)'. Similar: $($close -join ', ')")
   exit 1
 }
-Start-Process "shell:AppsFolder\$($app.AppID)"
-"Started $($app.Name)"
+"$($app.AppID)`t$($app.Name)"
 "#;
 
 fn open_app(name: &str) -> Result<Value, String> {
     if name.is_empty() {
         return Err("No app name".into());
     }
-    powershell(OPEN_APP, &[("SK_NAME", name)]).map(Value::String)
+    let found = powershell(OPEN_APP, &[("SK_NAME", name)])?;
+    let (id, title) = found.trim().split_once('\t').ok_or_else(|| format!("Start menu search failed: {found}"))?;
+    // Explorer, not Start-Process in the PowerShell: that one exits at once and the launch dies with it.
+    explorer(&format!("shell:AppsFolder\\{id}"))?;
+    Ok(json!(format!("Started {title}")))
+}
+
+/// Opens `target` as a double-click would: an app id, a web address, a file or a folder.
+fn explorer(target: &str) -> Result<(), String> {
+    Command::new("explorer.exe").arg(target).spawn().map(|_| ()).map_err(|e| format!("Explorer: {e}"))
 }
 
 /// Files that run a program: asked first.
@@ -323,7 +331,7 @@ fn open(handle: &AppHandle, target: &str) -> Result<Value, String> {
             return Err("The user said no".into());
         }
     }
-    powershell("Start-Process -FilePath $env:SK_TARGET", &[("SK_TARGET", target)]).map(|_| json!("ok"))
+    explorer(target).map(|()| json!("ok"))
 }
 
 // Windows
@@ -368,6 +376,7 @@ fn windows_list() -> Vec<Win> {
 
 fn find_window(want: &str) -> Result<Win, String> {
     let want = want.to_lowercase();
+    let want = want.trim().trim_end_matches(".exe").to_owned();
     if want.is_empty() {
         return Err("No window named".into());
     }

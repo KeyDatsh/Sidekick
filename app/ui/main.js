@@ -1180,7 +1180,13 @@ const views = {
             `Voice commands: hold ${hotkeyLabel(s.voice_hotkey)} and speak`),
           h('label.row', {}, h('input', { type: 'checkbox', checked: s.wake_word, disabled: !s.voice, onchange: (e) => { s.wake_word = e.target.checked; save(); } }),
             'Also listen for “Jarvis, …” all the time (uses the microphone continuously)'),
-          s.voice && h(`span.note${ui.snap.voice.error ? '.bad-text' : '.dim'}`, {}, ui.snap.voice.note || 'Starting…')),
+          s.voice && h(`span.note${ui.snap.voice.error ? '.bad-text' : '.dim'}`, {}, ui.snap.voice.note || 'Starting…'),
+          h('div.row', {},
+            h('label.col.grow', {}, 'The assistant’s voice',
+              h('select', { onchange: (e) => { s.tts_voice = e.target.value; save(); } },
+                [['en_GB-alan-medium', 'Alan, British (Piper)'], ['en_GB-northern_english_male-medium', 'Northern English (Piper)'], ['windows', 'Windows voice']]
+                  .map(([v, label]) => h('option', { value: v, selected: s.tts_voice === v }, label)))),
+            h('button.ghost', { onclick: () => invoke('test_voice') }, 'Test voice'))),
         section('Automation', 'Tasks follow Claude Code work by themselves: a ticket worked on becomes a task in progress, ' +
           'and folders named like a project are linked to it.',
           h('div.row', {},

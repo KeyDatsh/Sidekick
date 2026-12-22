@@ -21,7 +21,12 @@ enum Msg {
     Loading,
     Ready { mic: String },
     Hearing { text: String },
-    Heard { text: String, wake: bool },
+    Heard {
+        text: String,
+        #[serde(default)]
+        other: String,
+        wake: bool,
+    },
     Awake,
     Error { message: String },
 }
@@ -151,7 +156,7 @@ fn on_message(handle: &AppHandle, generation: u64, msg: Msg) {
             agent::set_listening(handle, Some(String::new()));
             tts::say("Yes?");
         }
-        Msg::Heard { text, wake } => {
+        Msg::Heard { text, other, wake } => {
             drop(inner);
             agent::set_listening(handle, None);
             if text.trim().is_empty() {
@@ -160,7 +165,12 @@ fn on_message(handle: &AppHandle, generation: u64, msg: Msg) {
                 }
                 return;
             }
-            agent::submit(handle, text);
+            if other.trim().is_empty() || agent::view(handle).confirm.is_some() {
+                agent::submit(handle, text);
+            } else {
+                // Two readings of the same words: Claude picks the one that makes sense.
+                agent::submit(handle, format!("{text}\n[Speech recognition also heard: {other}]"));
+            }
         }
     }
 }

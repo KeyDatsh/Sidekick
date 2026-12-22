@@ -108,6 +108,8 @@ struct Settings {
     chats_dir: String,
     /// Ask for a new claude.ai export every week.
     chats_export_weekly: bool,
+    /// The assistant's voice: a Piper voice from `tts::VOICES`, or "windows".
+    tts_voice: String,
 }
 
 impl Settings {
@@ -132,6 +134,7 @@ impl Settings {
             calendar_urls: get("calendar_urls", ""),
             chats_dir: get("chats_dir", ""),
             chats_export_weekly: get("chats_export_weekly", "0") == "1",
+            tts_voice: get("tts_voice", tts::VOICES[0]),
         }
     }
 
@@ -514,6 +517,12 @@ fn add_note(app: State<App>, text: String) -> Cmd<()> {
     app.db().add_note(title.trim(), body.trim(), None).map(|_| ()).map_err(err)
 }
 
+/// The Settings button: a sample of the chosen voice.
+#[tauri::command]
+fn test_voice() {
+    tts::say("Good evening. Your daily report is ready, and you have two meetings tomorrow.");
+}
+
 #[tauri::command]
 fn delete_note(app: State<App>, id: i64) -> Cmd<()> {
     app.db().delete_note(id).map(|_| ()).map_err(err)
@@ -720,6 +729,7 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Cmd<
     db.set_setting("calendar_urls", settings.calendar_urls.trim()).map_err(err)?;
     db.set_setting("chats_dir", settings.chats_dir.trim()).map_err(err)?;
     db.set_setting("chats_export_weekly", if settings.chats_export_weekly { "1" } else { "0" }).map_err(err)?;
+    db.set_setting("tts_voice", &settings.tts_voice).map_err(err)?;
     let voice_changed = {
         let old = Settings::load(&db);
         old.voice != settings.voice || old.wake_word != settings.wake_word || old.mic_device != settings.mic_device.trim()
@@ -734,6 +744,7 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Cmd<
     if old.mic_device != mic || old.cable_device != cable || !app.gate.status().on {
         app.gate.start(cable, mic);
     }
+    tts::configure(models_dir(&app), &settings.tts_voice);
     if voice_changed {
         // A new microphone needs a new worker.
         if old.mic_device != mic {
@@ -868,7 +879,7 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             snapshot, plan_seen, add_project, archive_project, add_task, update_task, move_task, set_done,
-            set_started, reorder_tasks, delete_task, open_apps, start_work, finish_work, clipboard_draft, copy_text, report, assign_folder, folder_links, forget_folder, generate_report, ai_task, save_task_memo, ask_assistant, new_conversation, stop_speaking, answer_assistant, add_note, delete_note, cancel_reminder, chats_status, request_chats_export, calendar_day, update_work_items,
+            set_started, reorder_tasks, delete_task, open_apps, start_work, finish_work, clipboard_draft, copy_text, report, assign_folder, folder_links, forget_folder, generate_report, ai_task, save_task_memo, ask_assistant, new_conversation, stop_speaking, answer_assistant, test_voice, add_note, delete_note, cancel_reminder, chats_status, request_chats_export, calendar_day, update_work_items,
             claude_auth_source, start_claude_login, finish_claude_login, cancel_claude_login, set_api_key, save_settings, start_meeting, stop_meeting, audio_devices, deactivate, set_layout, meeting_window, quit
         ])
         .setup(|app| {
@@ -906,6 +917,7 @@ fn main() {
             create_tray(handle)?;
             // Off the start: schtasks takes a moment.
             std::thread::spawn(apps::move_autostart);
+            tts::configure(models_dir(&handle.state::<App>()), &settings.tts_voice);
             jobs::start(handle.clone());
             // The speech model loads for several seconds: after the window is up.
             let voice_handle = handle.clone();

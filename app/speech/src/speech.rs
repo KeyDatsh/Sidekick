@@ -96,10 +96,28 @@ impl Speech {
     /// reading: Whisper's own language guess is unreliable on short phrases (it takes English
     /// for Russian), and a wrong guess gives a transliteration instead of the words.
     pub fn command(&mut self, audio: &[f32]) -> Res<String> {
+        Ok(self.readings(audio)?.0)
+    }
+
+    /// The more likely reading of a command, and the other one when it says something different:
+    /// the assistant can tell from the context which was meant.
+    pub fn readings(&mut self, audio: &[f32]) -> Res<(String, String)> {
         let (en, en_score) = self.run(audio, Lang::En)?;
         let (uk, uk_score) = self.run(audio, Lang::Uk)?;
         eprintln!("voice: en {en_score:.2} «{en}», uk {uk_score:.2} «{uk}»");
-        Ok(if en_score >= uk_score { en } else { uk })
+        // Ukrainian heard as English comes out transliterated ("Słuchaj, tam kłodpracuje"):
+        // letters English does not have mean the English reading is wrong, whatever its score.
+        let english = !en.chars().any(|c| c.is_alphabetic() && !c.is_ascii());
+        let (text, other) = if english && en_score >= uk_score { (en, uk) } else { (uk, en) };
+        if is_hallucination(&text) {
+            return Ok((String::new(), String::new()));
+        }
+        let same = |a: &str, b: &str| {
+            let words = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+            words(a) == words(b)
+        };
+        let other = if other.is_empty() || is_hallucination(&other) || same(&text, &other) { String::new() } else { other };
+        Ok((text, other))
     }
 
     /// The text and how sure Whisper was of it: the mean log probability of its tokens.
@@ -156,6 +174,18 @@ impl Speech {
 }
 
 /// Whisper's output without what it adds to non-speech: bracketed notes and lone punctuation.
+/// What Whisper writes for silence or noise: lines from the subtitles it was trained on.
+pub fn is_hallucination(text: &str) -> bool {
+    let t: String = text.to_lowercase().chars().filter(|c| c.is_alphabetic() || *c == ' ').collect();
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    const KNOWN: [&str; 14] = [
+        "дякую за перегляд", "дякую за увагу", "спасибо за просмотр", "продовження в наступній серії",
+        "субтитри", "субтитры", "редактор субтитрів", "підписуйтесь на канал", "thank you for watching",
+        "thanks for watching", "please subscribe", "subtitles by", "thank you", "you",
+    ];
+    KNOWN.iter().any(|k| t == *k || (k.len() > 12 && t.starts_with(k)))
+}
+
 pub fn clean(text: &str) -> String {
     let mut out = String::new();
     let mut depth = 0;
@@ -180,7 +210,16 @@ pub fn clean(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::clean;
+    use super::{clean, is_hallucination};
+
+    #[test]
+    fn subtitle_lines_from_silence_are_dropped() {
+        assert!(is_hallucination("Дякую за перегляд!"));
+        assert!(is_hallucination("Thank you."));
+        assert!(is_hallucination("Субтитри зроблені спільнотою Amara.org"));
+        assert!(!is_hallucination("Дякую, додай задачу на завтра."));
+        assert!(!is_hallucination("Thank you, now open the report."));
+    }
 
     #[test]
     fn whisper_noise_notes_are_dropped() {

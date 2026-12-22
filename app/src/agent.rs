@@ -37,7 +37,9 @@ const UK: &str = "===UK===";
 
 const SYSTEM: &str = "You are Sidekick, a voice and desktop assistant for a freelance web developer in \
 Ukraine, in the spirit of Jarvis. The user writes or speaks in Ukrainian or English; spoken requests come \
-through speech recognition and may have misheard words. Always answer in English: short, plain spoken \
+through speech recognition and may have misheard words. A request may end with \
+[Speech recognition also heard: …]: a second reading of the same speech in the other language; follow \
+whichever of the two makes sense, and do not mention the recognition. Always answer in English: short, plain spoken \
 sentences, no markdown, no lists unless asked, no URLs read out (name the site instead). Your English reply \
 is spoken aloud, so keep it to what the user needs. After the English reply write a line containing only \
 ===UK=== and then the same reply translated into Ukrainian.
@@ -297,7 +299,9 @@ fn tools() -> Value {
     Value::Array(tools)
 }
 
-fn system() -> String {
+/// The date and time, put in front of each request. Not in the system prompt: that must stay the same
+/// for the whole conversation, or the API refuses the thinking blocks of earlier turns.
+fn now_line() -> String {
     let now = Local::now();
     let today = now.date_naive();
     let days: Vec<String> = (0..7)
@@ -306,7 +310,7 @@ fn system() -> String {
             format!("{} {}", d.weekday(), iso(d))
         })
         .collect();
-    format!("{SYSTEM}\n\nNow: {} (local time). The next days: {}.", now.format("%A %Y-%m-%d %H:%M"), days.join(", "))
+    format!("[Now: {} (local time). The next days: {}.]", now.format("%A %Y-%m-%d %H:%M"), days.join(", "))
 }
 
 /// Answers one request, carrying on the conversation.
@@ -314,30 +318,35 @@ fn ask(handle: &AppHandle, auth: &llm::Auth, text: &str) -> Result<Turn, String>
     let app = handle.state::<App>();
     log(handle, "request", text);
     let mut messages = lock(&app.assistant.conversation).clone();
+    // A long conversation starts over: cutting its beginning off would make the API refuse the rest.
     if messages.len() > MAX_MESSAGES {
-        // Drop the oldest turns whole: a turn starts with a user message that is plain text.
-        let start = messages
-            .iter()
-            .enumerate()
-            .skip(messages.len() - MAX_MESSAGES)
-            .find(|(_, m)| m["role"] == "user" && m["content"].is_string())
-            .map_or(messages.len(), |(i, _)| i);
-        messages.drain(..start);
+        messages.clear();
     }
-    messages.push(json!({ "role": "user", "content": text }));
-    let (system, tools) = (system(), tools());
+    let request = json!({ "role": "user", "content": format!("{}\n{text}", now_line()) });
+    messages.push(request.clone());
+    let tools = tools();
+    let mut fresh = messages.len() == 1;
     let mut steps = vec![];
     for _ in 0..MAX_ROUNDS {
         let body = json!({
             "model": MODEL,
             "max_tokens": 16000,
-            "system": system,
+            "system": SYSTEM,
             "tools": tools,
             "messages": messages,
             "fallbacks": "default",
             "output_config": { "effort": "low" },
         });
-        let reply = llm::call(auth, &body)?;
+        let reply = match llm::call(auth, &body) {
+            // The history was refused (it no longer matches its thinking blocks): start over with this request.
+            Err(e) if !fresh && e.contains("different conversation") => {
+                log(handle, "error", &format!("{e} (starting a new conversation)"));
+                messages = vec![request.clone()];
+                fresh = true;
+                continue;
+            }
+            other => other?,
+        };
         let mut content = reply["content"].clone();
         // After a refusal the API goes on with a fallback model: what came before its `fallback` block
         // is the refused model's and must not be sent back. The block itself stays.

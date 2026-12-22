@@ -327,3 +327,18 @@ END:VCALENDAR\r\n";
         assert_eq!(occurrences(start, "FREQ=MONTHLY;UNTIL=20260401T000000Z", until).len(), 3);
     }
 }
+
+#[cfg(test)]
+mod live {
+    use super::*;
+
+    #[test]
+    #[ignore = "downloads Google's public calendar of Ukrainian holidays"]
+    fn a_real_google_calendar_is_read() {
+        let raw = fetch("https://calendar.google.com/calendar/ical/en.ukrainian%23holiday%40group.v.calendar.google.com/public/basic.ics").unwrap();
+        println!("{} events", raw.len());
+        let christmas = on_day(&raw, "2026-12-25".parse().unwrap());
+        println!("{christmas:?}");
+        assert!(christmas.iter().any(|e| e.all_day && e.title.contains("Christmas")));
+    }
+}

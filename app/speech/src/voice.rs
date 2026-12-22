@@ -32,7 +32,8 @@ enum Msg<'a> {
     /// What is said so far while the key is held.
     Hearing { text: &'a str },
     /// A finished command; empty when nothing was understood. `wake`: it came after the wake word.
-    Heard { text: &'a str, wake: bool },
+    /// `other`: the reading in the other language when it differs, for the assistant to weigh.
+    Heard { text: &'a str, other: &'a str, wake: bool },
     /// The wake word alone: listening for the command.
     Awake,
 }
@@ -94,7 +95,7 @@ pub fn run(models: &Path, mic: &Source, tx: Sender<Event>, rx: Receiver<Event>) 
                 Event::Down => held.down(0),
                 Event::Up => match held.up() {
                     Some((audio, _)) => finished.push(audio),
-                    None => send(Msg::Heard { text: "", wake: false }),
+                    None => send(Msg::Heard { text: "", other: "", wake: false }),
                 },
                 Event::Wake(on) => {
                     wake = on;
@@ -110,9 +111,9 @@ pub fn run(models: &Path, mic: &Source, tx: Sender<Event>, rx: Receiver<Event>) 
         }
         for audio in finished {
             let t = Instant::now();
-            let text = speech.command(&audio)?;
+            let (text, other) = speech.readings(&audio)?;
             eprintln!("voice: {:.1} s command in {} ms", audio.len() as f32 / 16_000.0, t.elapsed().as_millis());
-            send(Msg::Heard { text: &text, wake: false });
+            send(Msg::Heard { text: &text, other: &other, wake: false });
         }
         if let Some((audio, _)) = held.partial() {
             let text = speech.command(&audio)?;
@@ -124,7 +125,7 @@ pub fn run(models: &Path, mic: &Source, tx: Sender<Event>, rx: Receiver<Event>) 
         }
         let probs = speech.vad(seg.tail())?;
         if let Step::Final { audio, .. } = seg.step(&probs) {
-            let text = speech.command(&audio)?;
+            let (text, other) = speech.readings(&audio)?;
             if text.is_empty() {
                 continue;
             }
@@ -135,11 +136,12 @@ pub fn run(models: &Path, mic: &Source, tx: Sender<Event>, rx: Receiver<Event>) 
                 }
                 Some(command) => {
                     awake_until = None;
-                    send(Msg::Heard { text: &command, wake: true });
+                    let other = after_wake(&other).unwrap_or(other);
+                    send(Msg::Heard { text: &command, other: &other, wake: true });
                 }
                 None if awake_until.is_some_and(|t| Instant::now() < t) => {
                     awake_until = None;
-                    send(Msg::Heard { text: &text, wake: true });
+                    send(Msg::Heard { text: &text, other: &other, wake: true });
                 }
                 None => {}
             }
