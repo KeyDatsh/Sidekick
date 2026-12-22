@@ -77,6 +77,11 @@ fn now() -> String {
 }
 
 fn set_status(handle: &AppHandle, inner: &mut Inner, status: Status) {
+    if inner.status.running != status.running {
+        // The mode follows the meeting; off this thread, which holds the meeting lock.
+        let (handle, running) = (handle.clone(), status.running);
+        std::thread::spawn(move || crate::protocols::meeting(&handle, running));
+    }
     inner.status = status.clone();
     let _ = handle.emit("meeting_status", status);
 }

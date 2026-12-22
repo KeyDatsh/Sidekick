@@ -13,6 +13,7 @@ mod jobs;
 mod llm;
 mod meeting;
 mod pc;
+mod protocols;
 mod tts;
 mod voice;
 mod window;
@@ -81,8 +82,12 @@ impl Hotkeys {
 struct Settings {
     toggle_hotkey: String,
     quick_hotkey: String,
-    /// Background opacity of the see-through windows (tasks, meeting), percent.
+    /// Background opacity of the HUD's pods and the subtitles, percent.
     opacity: u8,
+    /// Where the HUD's pods dock: top-right, top-left, bottom-right, bottom-left.
+    hud_corner: String,
+    /// The monitor the HUD is on, by name; empty: the main one.
+    hud_monitor: String,
     /// Folder with the speech models; empty means the default, see `models_dir`.
     models_dir: String,
     pause_hotkey: String,
@@ -123,6 +128,8 @@ impl Settings {
             // Not the mockup's Ctrl+Shift+V: registered globally it would take "paste as plain text" from every app.
             quick_hotkey: get("quick_hotkey", "Ctrl+Alt+KeyV"),
             opacity: get("opacity", "62").parse().unwrap_or(62),
+            hud_corner: get("hud_corner", "top-right"),
+            hud_monitor: get("hud_monitor", ""),
             models_dir: get("models_dir", ""),
             pause_hotkey: get("pause_hotkey", "Ctrl+Alt+KeyP"),
             mic_device: get("mic_device", ""),
@@ -185,12 +192,25 @@ struct Snapshot {
     /// The see-through windows can be moved and resized.
     layout: bool,
     hotkeys_ok: bool,
+    mode: protocols::ModeState,
+    /// The protocol running or last run.
+    protocol: Option<protocols::Run>,
+    protocols: Vec<ProtocolInfo>,
+    /// Monitor names, for the HUD setting.
+    monitors: Vec<String>,
     settings: Settings,
     meeting: MeetingView,
     assistant: agent::View,
     voice: voice::Status,
     reminders: Vec<db::Reminder>,
     notes: Vec<db::Note>,
+}
+
+#[derive(Serialize)]
+struct ProtocolInfo {
+    id: &'static str,
+    name: &'static str,
+    about: &'static str,
 }
 
 #[derive(Serialize)]
@@ -207,6 +227,8 @@ fn snapshot(handle: AppHandle, app: State<App>, day: Option<String>) -> Cmd<Snap
     // Before the database lock: the worker's reader takes the meeting lock, then the database.
     let (status, meeting_id) = (app.meeting.status(), app.meeting.id());
     let (assistant, voice) = (agent::view(&handle), app.voice.status());
+    // Before the database lock: it reads the database itself.
+    let mode = protocols::mode(&app);
     let db = app.db();
     let now = today();
     let today = iso(now);
@@ -220,6 +242,10 @@ fn snapshot(handle: AppHandle, app: State<App>, day: Option<String>) -> Cmd<Snap
         active: app.window.active.load(Relaxed),
         layout: window::layout(&handle),
         hotkeys_ok: app.hotkeys.lock().is_ok_and(|k| k.is_some()),
+        mode,
+        protocol: protocols::current(),
+        protocols: protocols::PROTOCOLS.iter().map(|p| ProtocolInfo { id: p.id, name: p.name, about: p.about }).collect(),
+        monitors: window::monitors(&handle),
         settings: Settings::load(&db),
         meeting: MeetingView {
             status,
@@ -647,6 +673,18 @@ fn stop_meeting(handle: AppHandle) {
     meeting::stop(&handle);
 }
 
+// Modes and protocols
+
+#[tauri::command]
+fn set_mode(handle: AppHandle, mode: String) -> Cmd<()> {
+    protocols::set_mode(&handle, &mode)
+}
+
+#[tauri::command]
+fn run_protocol(handle: AppHandle, id: String) -> Cmd<()> {
+    protocols::start(&handle, &id).map(|_| ())
+}
+
 // Settings
 
 /// The key lives in Windows Credential Manager, never in the database.
@@ -765,8 +803,18 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Cmd<
         s.mic_device = mic.to_owned();
         apply_voice(&handle, &s);
     }
-    let db = app.db();
-    db.set_setting("opacity", &settings.opacity.clamp(20, 100).to_string()).map_err(err)
+    let corner = settings.hud_corner.trim();
+    if !["top-right", "top-left", "bottom-right", "bottom-left"].contains(&corner) {
+        return Err(format!("No HUD corner named {corner}"));
+    }
+    {
+        let db = app.db();
+        db.set_setting("opacity", &settings.opacity.clamp(20, 100).to_string()).map_err(err)?;
+        db.set_setting("hud_corner", corner).map_err(err)?;
+        db.set_setting("hud_monitor", settings.hud_monitor.trim()).map_err(err)?;
+    }
+    window::place_hud(&handle);
+    Ok(())
 }
 
 /// Replaces the registered hotkeys; if a new one is taken, the old ones stay.
@@ -890,7 +938,7 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             snapshot, plan_seen, add_project, archive_project, add_task, update_task, move_task, set_done,
-            set_started, reorder_tasks, delete_task, open_apps, start_work, finish_work, clipboard_draft, copy_text, report, assign_folder, folder_links, forget_folder, generate_report, ai_task, save_task_memo, ask_assistant, new_conversation, stop_speaking, answer_assistant, test_voice, add_note, delete_note, cancel_reminder, chats_status, request_chats_export, calendar_day, update_work_items, deck_status,
+            set_started, reorder_tasks, delete_task, open_apps, start_work, finish_work, clipboard_draft, copy_text, report, assign_folder, folder_links, forget_folder, generate_report, ai_task, save_task_memo, ask_assistant, new_conversation, stop_speaking, answer_assistant, test_voice, add_note, delete_note, cancel_reminder, chats_status, request_chats_export, calendar_day, update_work_items, deck_status, set_mode, run_protocol,
             claude_auth_source, start_claude_login, finish_claude_login, cancel_claude_login, set_api_key, save_settings, start_meeting, stop_meeting, audio_devices, deactivate, set_layout, meeting_window, quit
         ])
         .setup(|app| {

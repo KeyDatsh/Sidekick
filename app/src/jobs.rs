@@ -32,7 +32,11 @@ pub fn start(handle: AppHandle) {
         loop {
             std::thread::sleep(TICK);
             let app = handle.state::<App>();
-            reminders(&handle, &app);
+            crate::protocols::tick(&handle);
+            // In focus, reminders wait for the block to end.
+            if !crate::protocols::reminders_wait(&app) {
+                reminders(&handle, &app);
+            }
             heads_up(&handle, &app, &mut announced);
             if last_work.elapsed() >= WORK_EVERY {
                 last_work = Instant::now();
@@ -180,7 +184,7 @@ fn scheduled_report(handle: &AppHandle, app: &App) {
     match crate::generate(app, &day) {
         Ok(_) => {
             chime();
-            agent::announce(handle, "Your daily report is ready. Open the Report tab to check and copy it.");
+            agent::announce(handle, "Your daily report is ready. Say “debrief” to hear it, or open Debrief in the Deck.");
         }
         // Nothing done today is not worth a word.
         Err(e) => eprintln!("scheduled report: {e}"),

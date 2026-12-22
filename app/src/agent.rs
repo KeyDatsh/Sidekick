@@ -21,7 +21,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::{db::iso, llm, pc, today, tts, App};
+use crate::{db::iso, llm, pc, protocols, today, tts, App};
 
 const MODEL: &str = "claude-opus-5-6";
 /// Rounds of tool calls in one request before giving up: a loop that long is stuck.
@@ -174,7 +174,21 @@ pub fn confirm(handle: &AppHandle, what: &str) -> bool {
 
 /// A request from the window or the voice. Runs on its own thread; the windows follow the `assistant` event.
 pub fn submit(handle: &AppHandle, text: String) {
+    submit_with(handle, text, "");
+}
+
+/// Waits until no request is under way and no question is open, at most `limit`.
+pub fn wait_idle(handle: &AppHandle, limit: Duration) {
+    let started = std::time::Instant::now();
+    while (view(handle).busy || view(handle).confirm.is_some()) && started.elapsed() < limit {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+/// A request whose turn shows `shown` instead of its text (a protocol's long instructions); empty: the text.
+pub fn submit_with(handle: &AppHandle, text: String, shown: &str) {
     let text = text.trim().to_owned();
+    let shown = if shown.trim().is_empty() { text.clone() } else { shown.trim().to_owned() };
     if text.is_empty() {
         return;
     }
@@ -191,7 +205,7 @@ pub fn submit(handle: &AppHandle, text: String) {
     update(handle, |v| {
         v.busy = true;
         v.steps.clear();
-        v.turns.push(Turn { me: true, text: text.clone(), ..Turn::default() });
+        v.turns.push(Turn { me: true, text: shown, ..Turn::default() });
     });
     let handle = handle.clone();
     std::thread::spawn(move || {
@@ -292,6 +306,22 @@ fn tools() -> Value {
         tool("cancel_reminder", "Cancels a reminder.", json!({ "reminder_id": { "type": "integer" } }), &["reminder_id"]),
         tool("calendar", "Events in the user's calendars on a day.",
             json!({ "day": { "type": "string", "description": "YYYY-MM-DD" } }), &["day"]),
+        tool("set_task_summary", "Changes the one-line summary of what was done on a task on a day, as the \
+              report gives it to the client (at most 140 characters, English).",
+            json!({
+                "day": { "type": "string", "description": "YYYY-MM-DD" },
+                "task_id": { "type": "integer" },
+                "summary": { "type": "string" },
+            }), &["day", "task_id", "summary"]),
+        tool("set_mode", "Changes Sidekick's mode: work (everything shown), focus (the HUD dims, reminders \
+              wait for 50 minutes), meeting (subtitles), off (off duty: only the clock and what is due now).",
+            json!({ "mode": { "type": "string", "enum": protocols::MODES } }), &["mode"]),
+        tool("run_protocol", &format!("Starts one of Sidekick's protocols, routines that run by themselves and \
+              speak their result. Use it when the user names one or asks for what it does: {}. It starts at \
+              once and speaks for itself after your reply, so just say you are starting it.",
+              protocols::PROTOCOLS.iter().map(|p| format!("{} ({}): {}", p.id, p.name, p.about)).collect::<Vec<_>>().join("; ")),
+            json!({ "protocol": { "type": "string", "enum": protocols::PROTOCOLS.iter().map(|p| p.id).collect::<Vec<_>>() } }),
+            &["protocol"]),
     ];
     tools.extend(pc::tools());
     tools.push(json!({ "type": "web_search_20260318", "name": "web_search", "max_uses": 5 }));
@@ -578,6 +608,26 @@ fn run(handle: &AppHandle, name: &str, input: &Value) -> (String, Result<Value, 
                 .map(|events| json!(events));
             (format!("Looked at the calendar for {day}"), result)
         }
+        "set_task_summary" => {
+            let day = input["day"].as_str().unwrap_or_default().to_owned();
+            let summary = input["summary"].as_str().unwrap_or_default().trim().to_owned();
+            let result = id_arg(input, "task_id").and_then(|id| {
+                day.parse::<chrono::NaiveDate>().map_err(|_| format!("Bad date: {day}"))?;
+                app.db().save_task_memo(&day, id, &summary).map_err(err)?;
+                Ok(json!("ok"))
+            });
+            ("Changed a report line".into(), result)
+        }
+        "set_mode" => {
+            let mode = input["mode"].as_str().unwrap_or_default().to_owned();
+            let result = protocols::set_mode(handle, &mode).map(|()| json!("ok"));
+            (format!("Mode: {}", protocols::label(&mode)), result)
+        }
+        "run_protocol" => {
+            let id = input["protocol"].as_str().unwrap_or_default().to_owned();
+            let result = protocols::start(handle, &id).map(|name| json!(format!("{name} started")));
+            (format!("Started a protocol: {id}"), result)
+        }
         _ => (format!("Unknown tool {name}"), Err(format!("No tool named {name}"))),
     }
 }
@@ -595,6 +645,7 @@ fn report_json(report: &crate::Report) -> Value {
         "projects": report.rows.iter().map(|r| json!({
             "project": r.label,
             "tasks": r.tasks.iter().map(|t| json!({
+                "task_id": t.id,
                 "title": t.title,
                 "status": if t.done { "done" } else { "in_progress" },
                 "summary": report.task_memos.get(&t.id),

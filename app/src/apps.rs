@@ -176,6 +176,12 @@ pub(crate) fn open(pid: u32, access: windows::Win32::System::Threading::PROCESS_
     unsafe { OpenProcess(access, false, pid) }.ok().map(OwnedHandle)
 }
 
+/// The lower-case .exe name of a process, such as "ms-teams.exe".
+pub(crate) fn exe_of(pid: u32) -> Option<String> {
+    let process = open(pid, windows::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION)?;
+    image_path(&process).map(|p| file_name(&p))
+}
+
 pub(crate) fn image_path(process: &OwnedHandle) -> Option<String> {
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;

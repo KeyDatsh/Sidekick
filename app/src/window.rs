@@ -1,25 +1,27 @@
-//! Three windows, each with its own place and size, saved as `win.<label>` = "x,y,width,height":
-//! - `tasks`: today's tasks, always shown, see-through and click-through;
+//! Three windows, all on top, all hidden from screen capture unless the user allows it:
+//! - `tasks`: the Ambient HUD, a see-through, click-through column of pods (status, the assistant,
+//!   protocols, reminders), docked to a corner of one monitor's work area (settings `hud_corner`,
+//!   `hud_monitor`). It never takes the mouse or the keyboard;
 //! - `control`: the Command Deck, with tasks, report, settings. Shown by the hotkey over the whole
 //!   monitor the mouse is on, takes the keyboard; Esc hides it;
 //! - `meeting`: subtitles and the pause card, see-through and click-through, shown while its page asks
-//!   (a meeting runs or a pause phrase is on screen).
+//!   (a meeting runs or a pause phrase is on screen). It goes to the monitor of the call's window, at the
+//!   place the user left it on its own monitor, saved as `win.meeting` = "x,y,width,height".
 //!
-//! `tasks` and `meeting` take the mouse only in layout mode, turned on from the settings: then they can be
-//! moved and resized like the control window. All three are hidden from screen capture unless the user allows it.
+//! `meeting` takes the mouse only in layout mode, turned on from the settings: then it can be moved and resized.
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 
 use tauri::{
     window::Color,
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
+    AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
 use windows::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, RECT},
     UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowDisplayAffinity, SetForegroundWindow, SetWindowDisplayAffinity,
-        WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+        GetForegroundWindow, GetWindowDisplayAffinity, GetWindowRect, IsIconic, SetForegroundWindow,
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     },
 };
 
@@ -33,6 +35,10 @@ pub const ALL: [&str; 3] = [TASKS, CONTROL, MEETING];
 /// Smallest sizes the user can resize them to, logical pixels.
 const MIN_CONTROL: (f64, f64) = (420.0, 260.0);
 const MIN_OVERLAY: (f64, f64) = (200.0, 80.0);
+/// Width of the HUD's column of pods, logical pixels.
+const HUD_WIDTH: f64 = 420.0;
+/// Apps whose window says which monitor the call is on.
+const CALL_APPS: [&str; 6] = ["ms-teams.exe", "teams.exe", "zoom.exe", "slack.exe", "webex.exe", "skype.exe"];
 
 #[derive(Default)]
 pub struct WindowState {
@@ -40,7 +46,7 @@ pub struct WindowState {
     pub active: AtomicBool,
     /// Window that had focus before activation, restored on deactivation.
     previous: AtomicIsize,
-    /// The see-through windows take the mouse, to be moved and resized.
+    /// The meeting window takes the mouse, to be moved and resized.
     pub layout: AtomicBool,
     /// The meeting page has something to show.
     meeting_wanted: AtomicBool,
@@ -87,12 +93,16 @@ pub fn create(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             // see-through windows never have it, so the opacity setting could not show through.
             .background_color(Color(0, 0, 0, 0))
             .build()?;
-        let (pos, size) = saved_rect(app, &window, label).unwrap_or_else(|| default_rect(app, &window, label));
-        window.set_size(size)?;
-        window.set_position(pos)?;
-        save_rect(app, &window);
-        let min = if label == CONTROL { MIN_CONTROL } else { MIN_OVERLAY };
-        window.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize::new(min.0, min.1))))?;
+        if label == TASKS {
+            place_hud(app);
+        } else {
+            let (pos, size) = saved_rect(app, &window, label).unwrap_or_else(|| default_rect(&window, label));
+            window.set_size(size)?;
+            window.set_position(pos)?;
+            save_rect(app, &window);
+            let min = if label == CONTROL { MIN_CONTROL } else { MIN_OVERLAY };
+            window.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize::new(min.0, min.1))))?;
+        }
         set_capture_visible(&window, visible)?;
         if label != CONTROL {
             window.set_ignore_cursor_events(true)?;
@@ -101,11 +111,12 @@ pub fn create(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             window.show()?;
         }
         let (handle, w) = (app.clone(), window.clone());
-        window.on_window_event(move |event| {
-            // The see-through windows move only in layout mode; the deck always fills its monitor.
-            if w.label() != CONTROL && matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) && w.is_visible().unwrap_or(false) {
-                save_rect(&handle, &w);
-            }
+        window.on_window_event(move |event| match w.label() {
+            // The meeting window moves only in layout mode; the deck always fills its monitor.
+            MEETING if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) && layout(&handle) => save_rect(&handle, &w),
+            // A new monitor setup or scale: the HUD docks again.
+            TASKS if matches!(event, WindowEvent::ScaleFactorChanged { .. }) => place_hud(&handle),
+            _ => {}
         });
     }
     Ok(())
@@ -145,10 +156,8 @@ fn on_screen(window: &WebviewWindow, (pos, size): (PhysicalPosition<i32>, Physic
     }))
 }
 
-/// First launch: the control window in the bottom right corner, the tasks above where the taskbar
-/// is, the subtitles at the bottom middle. Before there were three windows, one window had `position`
-/// and `size` (active) and `inactive_scale`: the control and tasks windows start from those.
-fn default_rect(app: &AppHandle, window: &WebviewWindow, label: &str) -> (PhysicalPosition<i32>, PhysicalSize<u32>) {
+/// First launch: the control window in the bottom right corner, the subtitles at the bottom middle.
+fn default_rect(window: &WebviewWindow, label: &str) -> (PhysicalPosition<i32>, PhysicalSize<u32>) {
     let monitor = window.primary_monitor().ok().flatten();
     let (m, area) = monitor
         .map(|m| (*m.position(), *m.size()))
@@ -158,42 +167,86 @@ fn default_rect(app: &AppHandle, window: &WebviewWindow, label: &str) -> (Physic
         m.x + area.width as i32 - s.width as i32 - 24,
         m.y + area.height as i32 - s.height as i32 - 72,
     );
-    let old_size = setting(app, "size").and_then(|t| numbers::<2>(&t)).map(|[w, h]| PhysicalSize::new(w as u32, h as u32));
-    let old_pos = setting(app, "position").and_then(|t| numbers::<2>(&t)).map(|[x, y]| PhysicalPosition::new(x as i32, y as i32));
-    let scale = setting(app, "inactive_scale").and_then(|s| s.parse::<u32>().ok()).unwrap_or(100).clamp(30, 100);
-    let old = |size: PhysicalSize<u32>| old_pos.map(|p| (p, size)).filter(|r| on_screen(window, *r));
-    match label {
-        CONTROL => {
-            let size = old_size.unwrap_or(share(0.35, 0.35));
-            old(size).unwrap_or((corner(size), size))
-        }
-        TASKS => {
-            let size = old_size.map(|s| PhysicalSize::new(s.width * scale / 100, s.height * scale / 100))
-                .unwrap_or(share(0.22, 0.22));
-            // The old window shrank into the corner it was nearest to.
-            match (old_size, old(size)) {
-                (Some(full), Some((p, _))) => (pinned(window, p, full, size), size),
-                _ => (corner(size), size),
-            }
-        }
-        _ => {
-            let size = share(0.42, 0.2);
-            (PhysicalPosition::new(m.x + (area.width as i32 - size.width as i32) / 2, corner(size).y), size)
-        }
+    if label == CONTROL {
+        let size = share(0.35, 0.35);
+        return (corner(size), size);
     }
+    let size = share(0.42, 0.2);
+    (PhysicalPosition::new(m.x + (area.width as i32 - size.width as i32) / 2, corner(size).y), size)
 }
 
-/// Where a window at `pos` of size `from` goes when it becomes `to`: the corner nearest the
-/// screen's corner stays put.
-fn pinned(window: &WebviewWindow, pos: PhysicalPosition<i32>, from: PhysicalSize<u32>, to: PhysicalSize<u32>) -> PhysicalPosition<i32> {
-    let Some(monitor) = window.primary_monitor().ok().flatten() else { return pos };
-    let (m, area) = (monitor.position(), monitor.size());
-    let right = pos.x + from.width as i32 / 2 > m.x + area.width as i32 / 2;
-    let bottom = pos.y + from.height as i32 / 2 > m.y + area.height as i32 / 2;
-    PhysicalPosition::new(
-        if right { pos.x + from.width as i32 - to.width as i32 } else { pos.x },
-        if bottom { pos.y + from.height as i32 - to.height as i32 } else { pos.y },
-    )
+fn primary(window: &WebviewWindow) -> Option<Monitor> {
+    window.primary_monitor().ok().flatten()
+}
+
+/// The monitor chosen for the HUD, by name; the main one when it is not set or not connected.
+fn hud_monitor(app: &AppHandle, window: &WebviewWindow) -> Option<Monitor> {
+    let wanted = setting(app, "hud_monitor").unwrap_or_default();
+    if !wanted.is_empty() {
+        let found = window.available_monitors().ok()?.into_iter().find(|m| m.name().is_some_and(|n| *n == wanted));
+        if found.is_some() {
+            return found;
+        }
+    }
+    primary(window)
+}
+
+/// The names of the monitors, for the setting.
+pub fn monitors(app: &AppHandle) -> Vec<String> {
+    let Some(w) = app.get_webview_window(TASKS) else { return vec![] };
+    w.available_monitors().unwrap_or_default().iter().filter_map(|m| m.name().cloned()).collect()
+}
+
+/// Docks the HUD's column to its corner: the full height of the work area, on the left or right edge.
+/// Its page stacks the pods from the top or the bottom.
+pub fn place_hud(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(TASKS) else { return };
+    let Some(monitor) = hud_monitor(app, &window) else { return };
+    let corner = setting(app, "hud_corner").unwrap_or_else(|| "top-right".into());
+    let area = monitor.work_area();
+    let width = ((HUD_WIDTH * monitor.scale_factor()) as u32).min(area.size.width);
+    let x = if corner.ends_with("left") { area.position.x } else { area.position.x + area.size.width as i32 - width as i32 };
+    let _ = window.set_size(PhysicalSize::new(width, area.size.height));
+    let _ = window.set_position(PhysicalPosition::new(x, area.position.y));
+}
+
+/// The monitor of the first visible call app window (Teams, Zoom…), if one is open.
+fn call_monitor(window: &WebviewWindow) -> Option<Monitor> {
+    for (h, pid) in crate::apps::app_windows() {
+        let exe = crate::apps::exe_of(pid).unwrap_or_default();
+        if !CALL_APPS.contains(&exe.as_str()) || unsafe { IsIconic(h) }.as_bool() {
+            continue;
+        }
+        let mut r = RECT::default();
+        if unsafe { GetWindowRect(h, &mut r) }.is_ok() {
+            let (x, y) = (((r.left + r.right) / 2) as f64, ((r.top + r.bottom) / 2) as f64);
+            if let Ok(Some(m)) = window.monitor_from_point(x, y) {
+                return Some(m);
+            }
+        }
+    }
+    None
+}
+
+/// The subtitles go to the call's monitor, at the same place as on the monitor the user left them on.
+fn follow_call(window: &WebviewWindow) {
+    let Some(target) = call_monitor(window) else { return };
+    let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else { return };
+    let centre = (pos.x as f64 + size.width as f64 / 2.0, pos.y as f64 + size.height as f64 / 2.0);
+    let Some(current) = window.monitor_from_point(centre.0, centre.1).ok().flatten().or_else(|| primary(window)) else { return };
+    if current.position() == target.position() {
+        return;
+    }
+    let (from, to) = (current.work_area(), target.work_area());
+    // The same share of the work area, from its top-left corner; never bigger than it.
+    let fx = (pos.x - from.position.x) as f64 / from.size.width.max(1) as f64;
+    let fy = (pos.y - from.position.y) as f64 / from.size.height.max(1) as f64;
+    let w = size.width.min(to.size.width);
+    let h = size.height.min(to.size.height);
+    let x = (to.position.x + (fx * to.size.width as f64) as i32).min(to.position.x + to.size.width as i32 - w as i32);
+    let y = (to.position.y + (fy * to.size.height as f64) as i32).min(to.position.y + to.size.height as i32 - h as i32);
+    let _ = window.set_size(PhysicalSize::new(w, h));
+    let _ = window.set_position(PhysicalPosition::new(x.max(to.position.x), y.max(to.position.y)));
 }
 
 /// At launch the control window opens: marked before the pages load, so its page opens on the
@@ -256,18 +309,16 @@ fn fill_monitor(app: &AppHandle, window: &WebviewWindow) {
     }
 }
 
-/// Layout mode: the see-through windows take the mouse, can be moved and resized, and the meeting
-/// window shows even without a meeting so it can be placed.
+/// Layout mode: the meeting window takes the mouse, can be moved and resized, and shows even without
+/// a meeting so it can be placed. The HUD docks to its corner instead (Config).
 pub fn set_layout(app: &AppHandle, on: bool) {
     let state = app.state::<App>();
     if state.window.layout.swap(on, Relaxed) == on {
         return;
     }
-    for label in [TASKS, MEETING] {
-        if let Some(w) = app.get_webview_window(label) {
-            let _ = w.set_ignore_cursor_events(!on);
-            let _ = w.set_resizable(on);
-        }
+    if let Some(w) = app.get_webview_window(MEETING) {
+        let _ = w.set_ignore_cursor_events(!on);
+        let _ = w.set_resizable(on);
     }
     show_meeting(app);
     let _ = app.emit("layout", serde_json::json!({ "on": on }));
@@ -287,6 +338,10 @@ fn show_meeting(app: &AppHandle) {
     let Some(w) = app.get_webview_window(MEETING) else { return };
     let state = app.state::<App>();
     let shown = state.window.meeting_wanted.load(Relaxed) || state.window.layout.load(Relaxed);
+    let layout = state.window.layout.load(Relaxed);
+    if shown && !layout && !w.is_visible().unwrap_or(false) {
+        follow_call(&w);
+    }
     // show() does not take the keyboard: the window is not focusable.
     let _ = if shown { w.show() } else { w.hide() };
 }
