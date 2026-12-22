@@ -1,12 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
 mod ant;
 mod apps;
+mod calendar;
+mod chats;
 mod db;
 mod gate;
 mod guard;
+mod jobs;
 mod llm;
 mod meeting;
+mod pc;
+mod tts;
+mod voice;
 mod window;
 mod work;
 
@@ -42,6 +49,8 @@ pub struct App {
     data_dir: PathBuf,
     /// A Claude login waiting for the code from the browser.
     ant_login: Mutex<Option<ant::Login>>,
+    assistant: agent::Assistant,
+    voice: voice::VoiceState,
 }
 
 impl App {
@@ -57,11 +66,13 @@ struct Hotkeys {
     quick: Shortcut,
     /// Held down: the call hears silence and the assistant translates what you say.
     pause: Shortcut,
+    /// Held down: the assistant listens.
+    voice: Shortcut,
 }
 
 impl Hotkeys {
-    fn all(&self) -> [Shortcut; 3] {
-        [self.toggle, self.quick, self.pause]
+    fn all(&self) -> [Shortcut; 4] {
+        [self.toggle, self.quick, self.pause, self.voice]
     }
 }
 
@@ -80,10 +91,23 @@ struct Settings {
     cable_device: String,
     /// Screen sharing shows the window. Off by default: the window stays private.
     show_in_capture: bool,
-    /// Opened by «Почати роботу», closed by «Завершити роботу».
+    /// Opened by «Start work», closed by «Finish work».
     work_apps: Vec<apps::WorkApp>,
     /// Starts with Windows. Lives in the registry, not the database.
     autostart: bool,
+    /// Voice commands: the speech model stays loaded while this is on.
+    voice: bool,
+    voice_hotkey: String,
+    /// Listen for "Jarvis, …" all the time, not only while the voice key is held.
+    wake_word: bool,
+    /// When the day's report writes itself, HH:MM; empty: never.
+    report_time: String,
+    /// Private iCal links, one per line.
+    calendar_urls: String,
+    /// Where the claude.ai export lands; empty: Downloads.
+    chats_dir: String,
+    /// Ask for a new claude.ai export every week.
+    chats_export_weekly: bool,
 }
 
 impl Settings {
@@ -101,18 +125,27 @@ impl Settings {
             show_in_capture: get("show_in_capture", "0") == "1",
             work_apps: serde_json::from_str(&get("work_apps", "[]")).unwrap_or_default(),
             autostart: apps::autostart(),
+            voice: get("voice", "1") == "1",
+            voice_hotkey: get("voice_hotkey", "Ctrl+Alt+KeyJ"),
+            wake_word: get("wake_word", "0") == "1",
+            report_time: get("report_time", ""),
+            calendar_urls: get("calendar_urls", ""),
+            chats_dir: get("chats_dir", ""),
+            chats_export_weekly: get("chats_export_weekly", "0") == "1",
         }
     }
 
     fn hotkeys(&self) -> Cmd<Hotkeys> {
-        let parse = |s: &str| Shortcut::from_str(s).map_err(|_| format!("Незрозуміла комбінація: {s}"));
+        let parse = |s: &str| Shortcut::from_str(s).map_err(|_| format!("Unrecognized key combination: {s}"));
         let keys = Hotkeys {
             toggle: parse(&self.toggle_hotkey)?,
             quick: parse(&self.quick_hotkey)?,
             pause: parse(&self.pause_hotkey)?,
+            voice: parse(&self.voice_hotkey)?,
         };
-        if keys.toggle == keys.quick || keys.toggle == keys.pause || keys.quick == keys.pause {
-            return Err("Дві дії мають однакову комбінацію".into());
+        let all = keys.all();
+        if all.iter().enumerate().any(|(i, k)| all[..i].contains(k)) {
+            return Err("Two actions have the same key combination".into());
         }
         Ok(keys)
     }
@@ -127,7 +160,7 @@ fn today() -> NaiveDate {
 }
 
 fn valid_day(day: &str) -> Cmd<()> {
-    day.parse::<NaiveDate>().map(|_| ()).map_err(|_| format!("Невірна дата: {day}"))
+    day.parse::<NaiveDate>().map(|_| ()).map_err(|_| format!("Invalid date: {day}"))
 }
 
 // State for the page
@@ -147,6 +180,10 @@ struct Snapshot {
     hotkeys_ok: bool,
     settings: Settings,
     meeting: MeetingView,
+    assistant: agent::View,
+    voice: voice::Status,
+    reminders: Vec<db::Reminder>,
+    notes: Vec<db::Note>,
 }
 
 #[derive(Serialize)]
@@ -162,6 +199,7 @@ struct MeetingView {
 fn snapshot(handle: AppHandle, app: State<App>, day: Option<String>) -> Cmd<Snapshot> {
     // Before the database lock: the worker's reader takes the meeting lock, then the database.
     let (status, meeting_id) = (app.meeting.status(), app.meeting.id());
+    let (assistant, voice) = (agent::view(&handle), app.voice.status());
     let db = app.db();
     let now = today();
     let today = iso(now);
@@ -185,6 +223,10 @@ fn snapshot(handle: AppHandle, app: State<App>, day: Option<String>) -> Cmd<Snap
             },
             default_models_dir: app.data_dir.join("models").display().to_string(),
         },
+        assistant,
+        voice,
+        reminders: db.reminders().map_err(err)?,
+        notes: db.notes("", 200).map_err(err)?,
         today,
     })
 }
@@ -199,7 +241,7 @@ fn plan_seen(app: State<App>) -> Cmd<()> {
 #[tauri::command]
 fn add_project(app: State<App>, client: String, name: String) -> Cmd<i64> {
     if client.trim().is_empty() {
-        return Err("Вкажи замовника".into());
+        return Err("Enter a client".into());
     }
     app.db().add_project(&client, &name).map_err(err)
 }
@@ -208,7 +250,7 @@ fn add_project(app: State<App>, client: String, name: String) -> Cmd<i64> {
 /// `(async)`: the network call must not block the window.
 #[tauri::command(async)]
 fn ai_task(app: State<App>, notes: String) -> Cmd<llm::TaskDraft> {
-    let auth = claude_auth().ok_or("Для AI потрібен вхід у Claude або ключ API: це в налаштуваннях.")?;
+    let auth = claude_auth().ok_or("AI needs a Claude sign-in or an API key: see Settings.")?;
     let projects = {
         let db = app.db();
         let folders = db.folders().map_err(err)?;
@@ -232,7 +274,7 @@ fn archive_project(app: State<App>, id: i64) -> Cmd<()> {
 #[tauri::command]
 fn add_task(app: State<App>, title: String, body: String, project: Option<i64>, day: Option<String>) -> Cmd<i64> {
     if title.trim().is_empty() {
-        return Err("Задача без заголовка".into());
+        return Err("The task has no title".into());
     }
     if let Some(d) = &day {
         valid_day(d)?;
@@ -243,7 +285,7 @@ fn add_task(app: State<App>, title: String, body: String, project: Option<i64>, 
 #[tauri::command]
 fn update_task(app: State<App>, id: i64, title: String, body: String, project: Option<i64>) -> Cmd<()> {
     if title.trim().is_empty() {
-        return Err("Задача без заголовка".into());
+        return Err("The task has no title".into());
     }
     app.db().update_task(id, &title, &body, project).map_err(err)
 }
@@ -277,15 +319,15 @@ fn open_apps() -> Vec<apps::WorkApp> {
 fn start_work(app: State<App>) -> Cmd<String> {
     let list = Settings::load(&app.db()).work_apps;
     if list.is_empty() {
-        return Err("Додай робочі програми в налаштуваннях.".into());
+        return Err("Add work apps in Settings.".into());
     }
     let (opened, errors) = apps::start(&list);
     if !errors.is_empty() {
-        return Err(format!("Не вдалося відкрити: {}", errors.join("; ")));
+        return Err(format!("Could not open: {}", errors.join("; ")));
     }
     Ok(match opened.len() {
-        0 => "Усі робочі програми вже відкриті.".into(),
-        _ => format!("Відкриваю: {}", opened.join(", ")),
+        0 => "All work apps are already open.".into(),
+        _ => format!("Opening: {}", opened.join(", ")),
     })
 }
 
@@ -295,8 +337,8 @@ fn finish_work(app: State<App>) -> Cmd<String> {
     let list = Settings::load(&app.db()).work_apps;
     let closed = apps::finish(&list);
     Ok(match closed.len() {
-        0 => "Робочі програми вже закриті.".into(),
-        _ => format!("Закрито: {}", closed.join(", ")),
+        0 => "Work apps are already closed.".into(),
+        _ => format!("Closed: {}", closed.join(", ")),
     })
 }
 
@@ -342,7 +384,7 @@ struct Report {
 
 /// Tasks from the database plus Claude Code sessions and commits, grouped by project.
 fn build_report(app: &App, day: &str) -> Cmd<Report> {
-    let date: NaiveDate = day.parse().map_err(|_| format!("Невірна дата: {day}"))?;
+    let date: NaiveDate = day.parse().map_err(|_| format!("Invalid date: {day}"))?;
     let (mut rows, folders, mut task_memos) = {
         let db = app.db();
         (db.report(day, &iso(today())).map_err(err)?, db.folders().map_err(err)?, db.task_memos(day).map_err(err)?)
@@ -383,7 +425,7 @@ fn report(app: State<App>, day: String) -> Cmd<Report> {
 #[tauri::command]
 fn assign_folder(app: State<App>, path: String, project: Option<i64>) -> Cmd<()> {
     if path.trim().is_empty() {
-        return Err("Порожній шлях".into());
+        return Err("Empty path".into());
     }
     app.db().set_folder(path.trim(), project).map_err(err)
 }
@@ -419,9 +461,15 @@ struct Generated {
 /// `(async)`: the network call must not block the window.
 #[tauri::command(async)]
 fn generate_report(app: State<App>, day: String) -> Cmd<Generated> {
-    let mut report = build_report(&app, &day)?;
+    generate(&app, &day)
+}
+
+/// Writes the client summaries of a day's tasks and saves them.
+fn generate(app: &App, day: &str) -> Cmd<Generated> {
+    let day = day.to_owned();
+    let mut report = build_report(app, &day)?;
     if report.rows.iter().all(|r| r.tasks.is_empty()) {
-        return Err("За цей день немає розпочатих чи закритих задач".into());
+        return Err("No tasks were started or closed that day".into());
     }
     let auth = claude_auth();
     let task_memos = match &auth {
@@ -434,6 +482,95 @@ fn generate_report(app: State<App>, day: String) -> Cmd<Generated> {
         report.task_memos.insert(id, memo);
     }
     Ok(Generated { report, by_claude: auth.is_some() })
+}
+
+// Assistant
+
+/// A request to the assistant. Returns at once: the windows follow the `assistant` event.
+#[tauri::command]
+fn ask_assistant(handle: AppHandle, text: String) {
+    agent::submit(&handle, text);
+}
+
+#[tauri::command]
+fn new_conversation(handle: AppHandle) {
+    agent::clear(&handle);
+}
+
+/// The buttons under the assistant's question.
+#[tauri::command]
+fn answer_assistant(handle: AppHandle, yes: bool) {
+    agent::answer(&handle, yes);
+}
+
+/// A note typed in the Notes tab: the first line is its title.
+#[tauri::command]
+fn add_note(app: State<App>, text: String) -> Cmd<()> {
+    let text = text.trim();
+    let (title, body) = text.split_once('\n').unwrap_or((text, ""));
+    if title.trim().is_empty() {
+        return Err("The note is empty".into());
+    }
+    app.db().add_note(title.trim(), body.trim(), None).map(|_| ()).map_err(err)
+}
+
+#[tauri::command]
+fn delete_note(app: State<App>, id: i64) -> Cmd<()> {
+    app.db().delete_note(id).map(|_| ()).map_err(err)
+}
+
+#[tauri::command]
+fn cancel_reminder(app: State<App>, id: i64) -> Cmd<()> {
+    app.db().cancel_reminder(id).map(|_| ()).map_err(err)
+}
+
+/// `(async)`: reading a large export takes a moment.
+#[tauri::command(async)]
+fn chats_status(app: State<App>) -> String {
+    chats::status(&app)
+}
+
+#[tauri::command]
+fn request_chats_export(app: State<App>) -> Cmd<()> {
+    chats::request_export(&app)
+}
+
+/// Today's calendar for the windows. `(async)`: the calendars are fetched over the network.
+#[tauri::command(async)]
+fn calendar_day(app: State<App>, day: String) -> Cmd<Vec<calendar::Event>> {
+    let date: NaiveDate = day.parse().map_err(|_| format!("Bad date: {day}"))?;
+    calendar::events(&app, date)
+}
+
+/// Runs the work automation now rather than at its next turn. `(async)`: it reads the sessions.
+#[tauri::command(async)]
+fn update_work_items(app: State<App>) -> Cmd<()> {
+    jobs::work_items(&app)
+}
+
+pub(crate) fn clipboard_text() -> Result<String, String> {
+    arboard::Clipboard::new().and_then(|mut c| c.get_text()).map_err(err)
+}
+
+pub(crate) fn set_clipboard(text: &str) -> Result<(), String> {
+    arboard::Clipboard::new().and_then(|mut c| c.set_text(text)).map_err(err)
+}
+
+/// Starts or stops the voice worker as the settings say.
+fn apply_voice(handle: &AppHandle, settings: &Settings) {
+    if settings.voice {
+        let models = models_dir(&handle.state::<App>());
+        if let Err(e) = voice::start(handle, models, &settings.mic_device, settings.wake_word) {
+            eprintln!("voice: {e}");
+        }
+    } else {
+        voice::stop(handle);
+    }
+}
+
+#[tauri::command]
+fn stop_speaking() {
+    tts::stop();
 }
 
 #[tauri::command]
@@ -536,7 +673,7 @@ fn start_claude_login(app: State<App>) -> Cmd<String> {
 #[tauri::command(async)]
 fn finish_claude_login(app: State<App>, code: String) -> Cmd<String> {
     let login = app.ant_login.lock().unwrap_or_else(|e| e.into_inner()).take();
-    login.ok_or("Спершу натисни «Увійти».")?.finish(&code)
+    login.ok_or("Click “Sign in” first.")?.finish(&code)
 }
 
 #[tauri::command]
@@ -574,6 +711,21 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Cmd<
     db.set_setting("quick_hotkey", &settings.quick_hotkey).map_err(err)?;
     db.set_setting("models_dir", settings.models_dir.trim()).map_err(err)?;
     db.set_setting("pause_hotkey", &settings.pause_hotkey).map_err(err)?;
+    db.set_setting("voice_hotkey", &settings.voice_hotkey).map_err(err)?;
+    let report_time = settings.report_time.trim();
+    if !report_time.is_empty() && chrono::NaiveTime::parse_from_str(report_time, "%H:%M").is_err() {
+        return Err(format!("Report time must look like 18:30, not “{report_time}”"));
+    }
+    db.set_setting("report_time", report_time).map_err(err)?;
+    db.set_setting("calendar_urls", settings.calendar_urls.trim()).map_err(err)?;
+    db.set_setting("chats_dir", settings.chats_dir.trim()).map_err(err)?;
+    db.set_setting("chats_export_weekly", if settings.chats_export_weekly { "1" } else { "0" }).map_err(err)?;
+    let voice_changed = {
+        let old = Settings::load(&db);
+        old.voice != settings.voice || old.wake_word != settings.wake_word || old.mic_device != settings.mic_device.trim()
+    };
+    db.set_setting("voice", if settings.voice { "1" } else { "0" }).map_err(err)?;
+    db.set_setting("wake_word", if settings.wake_word { "1" } else { "0" }).map_err(err)?;
     let old = Settings::load(&db);
     let (mic, cable) = (settings.mic_device.trim(), settings.cable_device.trim());
     db.set_setting("mic_device", mic).map_err(err)?;
@@ -581,6 +733,15 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Cmd<
     drop(db);
     if old.mic_device != mic || old.cable_device != cable || !app.gate.status().on {
         app.gate.start(cable, mic);
+    }
+    if voice_changed {
+        // A new microphone needs a new worker.
+        if old.mic_device != mic {
+            voice::stop(&handle);
+        }
+        let mut s = settings.clone();
+        s.mic_device = mic.to_owned();
+        apply_voice(&handle, &s);
     }
     let db = app.db();
     db.set_setting("opacity", &settings.opacity.clamp(20, 100).to_string()).map_err(err)
@@ -599,7 +760,7 @@ fn set_hotkeys(handle: &AppHandle, new: Hotkeys) -> Cmd<()> {
         for key in k.all() {
             shortcuts
                 .register(key)
-                .map_err(|_| format!("Комбінацію {key} вже зайняла інша програма"))?;
+                .map_err(|_| format!("Another app already uses {key}"))?;
         }
         Ok(())
     };
@@ -644,6 +805,9 @@ fn on_hotkey(handle: &AppHandle, pressed: &Shortcut, state: ShortcutState) {
     if keys.is_some_and(|k| k.pause == *pressed) {
         return pause(handle, state == ShortcutState::Pressed);
     }
+    if keys.is_some_and(|k| k.voice == *pressed) {
+        return voice::key(handle, state == ShortcutState::Pressed);
+    }
     if state != ShortcutState::Pressed {
         return;
     }
@@ -656,8 +820,8 @@ fn on_hotkey(handle: &AppHandle, pressed: &Shortcut, state: ShortcutState) {
 
 /// The window has no taskbar button: this is the visible way to open it and to quit.
 fn create_tray(handle: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(handle, "open", "Відкрити", true, None::<&str>)?;
-    let quit = MenuItem::with_id(handle, "quit", "Вийти", true, None::<&str>)?;
+    let open = MenuItem::with_id(handle, "open", "Open", true, None::<&str>)?;
+    let quit = MenuItem::with_id(handle, "quit", "Quit", true, None::<&str>)?;
     let mut tray = TrayIconBuilder::with_id("main")
         .tooltip("Sidekick")
         .menu(&Menu::with_items(handle, &[&open, &quit])?)
@@ -704,7 +868,7 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             snapshot, plan_seen, add_project, archive_project, add_task, update_task, move_task, set_done,
-            set_started, reorder_tasks, delete_task, open_apps, start_work, finish_work, clipboard_draft, copy_text, report, assign_folder, folder_links, forget_folder, generate_report, ai_task, save_task_memo,
+            set_started, reorder_tasks, delete_task, open_apps, start_work, finish_work, clipboard_draft, copy_text, report, assign_folder, folder_links, forget_folder, generate_report, ai_task, save_task_memo, ask_assistant, new_conversation, stop_speaking, answer_assistant, add_note, delete_note, cancel_reminder, chats_status, request_chats_export, calendar_day, update_work_items,
             claude_auth_source, start_claude_login, finish_claude_login, cancel_claude_login, set_api_key, save_settings, start_meeting, stop_meeting, audio_devices, deactivate, set_layout, meeting_window, quit
         ])
         .setup(|app| {
@@ -722,6 +886,8 @@ fn main() {
                 gate: Default::default(),
                 data_dir,
                 ant_login: Mutex::new(None),
+                assistant: Default::default(),
+                voice: Default::default(),
             });
             // The call's microphone goes through the gate from the start, meeting or not.
             let gate = handle.state::<App>().gate.start(&settings.cable_device, &settings.mic_device);
@@ -740,6 +906,10 @@ fn main() {
             create_tray(handle)?;
             // Off the start: schtasks takes a moment.
             std::thread::spawn(apps::move_autostart);
+            jobs::start(handle.clone());
+            // The speech model loads for several seconds: after the window is up.
+            let voice_handle = handle.clone();
+            std::thread::spawn(move || apply_voice(&voice_handle, &settings));
             if open {
                 window::set_active(handle, true, None);
             }

@@ -1,4 +1,4 @@
-//! Work apps: opened together by «Почати роботу», closed together by «Завершити роботу»; and starting
+//! Work apps: opened together by «Start work», closed together by «Finish work»; and starting
 //! Sidekick with Windows.
 
 use std::{
@@ -136,12 +136,12 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     } else {
         Ok(())
     };
-    result.map_err(|e| format!("Не вдалося змінити автозапуск: {e}"))?;
+    result.map_err(|e| format!("Could not change autostart: {e}"))?;
     // The task replaces the old Run entry: two would start it twice.
     if run_key_set() {
         let error = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(RUN_KEY), &HSTRING::from(RUN_VALUE)) };
         if error != ERROR_SUCCESS {
-            return Err(format!("Не вдалося змінити автозапуск: {}", windows::core::Error::from(error.to_hresult()).message()));
+            return Err(format!("Could not change autostart: {}", windows::core::Error::from(error.to_hresult()).message()));
         }
     }
     *AUTOSTART.lock().unwrap_or_else(|e| e.into_inner()) = Some(on);
@@ -164,7 +164,7 @@ struct Process {
     path: String,
 }
 
-struct OwnedHandle(HANDLE);
+pub(crate) struct OwnedHandle(HANDLE);
 
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
@@ -172,11 +172,11 @@ impl Drop for OwnedHandle {
     }
 }
 
-fn open(pid: u32, access: windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS) -> Option<OwnedHandle> {
+pub(crate) fn open(pid: u32, access: windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS) -> Option<OwnedHandle> {
     unsafe { OpenProcess(access, false, pid) }.ok().map(OwnedHandle)
 }
 
-fn image_path(process: &OwnedHandle) -> Option<String> {
+pub(crate) fn image_path(process: &OwnedHandle) -> Option<String> {
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     unsafe { QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }.ok()?;
@@ -207,7 +207,7 @@ fn processes() -> Vec<Process> {
 }
 
 /// Visible top-level windows an app would show in the taskbar, with their process ids.
-fn app_windows() -> Vec<(HWND, u32)> {
+pub(crate) fn app_windows() -> Vec<(HWND, u32)> {
     unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let found = unsafe { &mut *(lparam.0 as *mut Vec<(HWND, u32)>) };
         let tool = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOOLWINDOW.0 != 0;
@@ -246,7 +246,7 @@ pub fn open_apps() -> Vec<WorkApp> {
 }
 
 /// "chrome.exe" -> "Chrome", "ms-teams.exe" -> "Ms-teams".
-fn display_name(path: &str) -> String {
+pub(crate) fn display_name(path: &str) -> String {
     let stem = Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut chars = stem.chars();
     chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()

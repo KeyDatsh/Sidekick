@@ -94,7 +94,7 @@ impl Gate {
         let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
         let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if running.as_ref().is_some_and(|r| r.shared.failed.load(Relaxed)) {
-            status = Status { on: false, note: "Пристрій звуку зник. Перевір мікрофон і збережи налаштування ще раз.".into() };
+            status = Status { on: false, note: "The audio device disappeared. Check the microphone and save the settings again.".into() };
         }
         status
     }
@@ -110,14 +110,14 @@ fn open(cable: &str, mic: &str) -> Result<(Running, String), String> {
     let host = cpal::default_host();
     let e = |e: &dyn std::fmt::Display| e.to_string();
     let out = find(host.output_devices().map_err(|x| e(&x))?, cable)
-        .ok_or_else(|| format!("Немає пристрою «{cable}»: VB-Cable не встановлено? Режим паузи вимкнено."))?;
+        .ok_or_else(|| format!("No device “{cable}”: is VB-Cable installed? Pause mode is off."))?;
     let input = match mic.trim() {
-        "" => host.default_input_device().ok_or("Немає мікрофона")?,
-        m => find(host.input_devices().map_err(|x| e(&x))?, m).ok_or_else(|| format!("Немає мікрофона «{m}»"))?,
+        "" => host.default_input_device().ok_or("No microphone")?,
+        m => find(host.input_devices().map_err(|x| e(&x))?, m).ok_or_else(|| format!("No microphone “{m}”"))?,
     };
     if name(&input).to_lowercase().contains("cable") {
         return Err(format!(
-            "Мікрофон за замовчуванням «{}» це сам VB-Cable. Обери справжній мікрофон у налаштуваннях.",
+            "The default microphone “{}” is VB-Cable itself. Choose a real microphone in Settings.",
             name(&input)
         ));
     }
@@ -134,7 +134,7 @@ fn open(cable: &str, mic: &str) -> Result<(Running, String), String> {
 fn open_input(dev: &Device, mut ring: Producer<f32>, shared: Arc<Shared>) -> Result<(Stream, u32), Box<dyn std::error::Error>> {
     let supported = dev.default_input_config()?;
     if supported.sample_format() != SampleFormat::F32 {
-        return Err(format!("{}: формат {} не підтримується", name(dev), supported.sample_format()).into());
+        return Err(format!("{}: format {} is not supported", name(dev), supported.sample_format()).into());
     }
     let cfg = StreamConfig { buffer_size: BufferSize::Default, ..supported.into() };
     let channels = cfg.channels as usize;
@@ -159,7 +159,7 @@ fn open_input(dev: &Device, mut ring: Producer<f32>, shared: Arc<Shared>) -> Res
 fn open_output(dev: &Device, ring: Consumer<f32>, in_rate: u32, shared: Arc<Shared>) -> Result<Stream, Box<dyn std::error::Error>> {
     let supported = dev.default_output_config()?;
     if supported.sample_format() != SampleFormat::F32 {
-        return Err(format!("{}: формат {} не підтримується", name(dev), supported.sample_format()).into());
+        return Err(format!("{}: format {} is not supported", name(dev), supported.sample_format()).into());
     }
     let cfg: StreamConfig = supported.into();
     let failed = shared.clone();

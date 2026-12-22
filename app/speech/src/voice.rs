@@ -1,0 +1,163 @@
+//! Voice mode (`--voice`): commands for the assistant, in English or Ukrainian.
+//!
+//! Push to talk: what is said while the voice key is held (`listen_down` / `listen_up` on stdin)
+//! is recognised when the key comes up. Wake word (`wake_on` / `wake_off`): every phrase on the
+//! microphone is recognised, and one that starts with "Jarvis" is a command; "Jarvis" alone makes
+//! the next phrase the command.
+
+use std::{
+    path::Path,
+    sync::mpsc::{Receiver, RecvTimeoutError, Sender},
+    time::{Duration, Instant},
+};
+
+use serde::Serialize;
+
+use crate::{
+    audio::{Source, To16k},
+    open, send,
+    segmenter::{Segmenter, Step, WINDOW},
+    speech::{self, Speech},
+    Event, Pause, Res, IDLE,
+};
+
+/// After "Jarvis" alone, how long the next phrase counts as the command.
+const AWAKE: Duration = Duration::from_secs(8);
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Msg<'a> {
+    Loading,
+    Ready { mic: &'a str },
+    /// What is said so far while the key is held.
+    Hearing { text: &'a str },
+    /// A finished command; empty when nothing was understood. `wake`: it came after the wake word.
+    Heard { text: &'a str, wake: bool },
+    /// The wake word alone: listening for the command.
+    Awake,
+}
+
+/// The command after the wake word, if `text` starts with it: Some("") for the wake word alone.
+pub fn after_wake(text: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    let mut rest = lower.trim_start_matches(|c: char| !c.is_alphanumeric());
+    for greeting in ["hey ", "hi ", "ok ", "okay ", "гей ", "ей "] {
+        rest = rest.strip_prefix(greeting).unwrap_or(rest);
+    }
+    let word = ["jarvis", "джарвіс", "джарвис", "jervis", "jarvys"].into_iter().find(|w| rest.starts_with(w))?;
+    // Keep the original case of the command: skip as many characters of `text` as were matched.
+    let skipped = lower.chars().count() - rest.chars().count() + word.chars().count();
+    let command: String = text.chars().skip(skipped).collect();
+    // "Jarvisian" is not the wake word.
+    if command.chars().next().is_some_and(char::is_alphanumeric) {
+        return None;
+    }
+    Some(command.trim_matches(|c: char| !c.is_alphanumeric()).to_owned()
+        + if command.trim_end().ends_with('?') { "?" } else { "" })
+}
+
+pub fn run(models: &Path, mic: &Source, tx: Sender<Event>, rx: Receiver<Event>) -> Res<()> {
+    send(Msg::Loading);
+    let missing: Vec<&str> = speech::VOICE.into_iter().filter(|f| !models.join(f).exists()).collect();
+    if !missing.is_empty() {
+        return Err(format!("Missing in {}: {}", models.display(), missing.join(", ")).into());
+    }
+    let mut speech = Speech::load(models, false)?;
+    let capture = open(mic, &tx, Event::Mic)?;
+    drop(tx);
+    eprintln!("voice: microphone {} at {} Hz", capture.device, capture.rate);
+    send(Msg::Ready { mic: &capture.device });
+
+    let mut to16k = To16k::new(capture.rate)?;
+    let mut held = Pause::default();
+    let mut seg = Segmenter::default();
+    let mut wake = false;
+    let mut awake_until: Option<Instant> = None;
+    loop {
+        let mut events = vec![];
+        match rx.recv_timeout(IDLE) {
+            Ok(e) => events.push(e),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Err("The microphone stopped: was it unplugged?".into()),
+        }
+        events.extend(rx.try_iter());
+        let mut finished = vec![];
+        for event in events {
+            match event {
+                Event::Mic(chunk) => {
+                    let s = to16k.push(&chunk)?;
+                    held.push(&s);
+                    if wake {
+                        seg.push(&s);
+                    }
+                }
+                Event::Down => held.down(0),
+                Event::Up => match held.up() {
+                    Some((audio, _)) => finished.push(audio),
+                    None => send(Msg::Heard { text: "", wake: false }),
+                },
+                Event::Wake(on) => {
+                    wake = on;
+                    seg = Segmenter::default();
+                    awake_until = None;
+                }
+                Event::Vocab(words) => {
+                    eprintln!("voice: expecting {words}");
+                    speech.vocab = words;
+                }
+                Event::Call(_) => {}
+            }
+        }
+        for audio in finished {
+            let t = Instant::now();
+            let text = speech.command(&audio)?;
+            eprintln!("voice: {:.1} s command in {} ms", audio.len() as f32 / 16_000.0, t.elapsed().as_millis());
+            send(Msg::Heard { text: &text, wake: false });
+        }
+        if let Some((audio, _)) = held.partial() {
+            let text = speech.command(&audio)?;
+            send(Msg::Hearing { text: &text });
+        }
+
+        if !wake || seg.fresh() < 3 * WINDOW {
+            continue;
+        }
+        let probs = speech.vad(seg.tail())?;
+        if let Step::Final { audio, .. } = seg.step(&probs) {
+            let text = speech.command(&audio)?;
+            if text.is_empty() {
+                continue;
+            }
+            match after_wake(&text) {
+                Some(command) if command.is_empty() => {
+                    awake_until = Some(Instant::now() + AWAKE);
+                    send(Msg::Awake);
+                }
+                Some(command) => {
+                    awake_until = None;
+                    send(Msg::Heard { text: &command, wake: true });
+                }
+                None if awake_until.is_some_and(|t| Instant::now() < t) => {
+                    awake_until = None;
+                    send(Msg::Heard { text: &text, wake: true });
+                }
+                None => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::after_wake;
+
+    #[test]
+    fn the_wake_word_starts_a_command() {
+        assert_eq!(after_wake("Jarvis, what's on today?").as_deref(), Some("what's on today?"));
+        assert_eq!(after_wake("Hey Jarvis. Add a task.").as_deref(), Some("Add a task"));
+        assert_eq!(after_wake("Джарвіс, додай задачу").as_deref(), Some("додай задачу"));
+        assert_eq!(after_wake("Jarvis.").as_deref(), Some(""));
+        assert_eq!(after_wake("I told Jarvis to do it"), None);
+        assert_eq!(after_wake("Jarvisian ideas"), None);
+    }
+}

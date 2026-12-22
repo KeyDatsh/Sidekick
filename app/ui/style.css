@@ -94,6 +94,25 @@ button.icon.on { background: rgba(255,255,255,.08); color: #fff; }
 .steps button.on { color: #fff; background: rgba(255,255,255,.1); }
 .steps .num { width: 18px; height: 18px; border-radius: 9px; display: grid; place-items: center; font-size: 11px; background: rgba(255,255,255,.1); }
 .steps button.on .num { background: var(--accent); color: #000; }
+.chat { gap: 10px; }
+.chat .say { display: flex; flex-direction: column; gap: 4px; max-width: 92%; }
+.chat .say.me { align-self: flex-end; padding: 6px 10px; border-radius: 8px; background: rgba(255,255,255,.08); white-space: pre-wrap; }
+.chat .en { font-size: 14px; line-height: 1.4; user-select: text; white-space: pre-wrap; }
+.chat .uk { color: var(--muted); line-height: 1.4; user-select: text; white-space: pre-wrap; }
+.chat .steps-done { color: var(--dim); font-size: 11px; }
+.chat .say.error .en { color: var(--bad, #e57373); }
+.confirm { border-color: rgba(255, 196, 0, .45); }
+.confirm pre.detail { margin: 0; max-height: 160px; overflow: auto; font-size: 11px; white-space: pre-wrap; user-select: text;
+  background: rgba(0,0,0,.25); padding: 6px; border-radius: 4px; }
+.card.assistant { margin-bottom: 6px; }
+.card.assistant .say { display: flex; flex-direction: column; gap: 3px; }
+.card.assistant .en { font-size: 13px; line-height: 1.35; }
+.card.assistant .uk { color: var(--muted); font-size: 12px; line-height: 1.35; }
+.card.assistant .steps-done { display: none; }
+.listening { gap: 8px; }
+.dot.live { background: #ff5252; animation: blink 1s infinite; }
+@keyframes blink { 50% { opacity: .3; } }
+.bad-text { color: var(--bad, #e57373); }
 .card { padding: 8px 10px; border-radius: 6px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.06);
   display: flex; flex-direction: column; gap: 6px; }
 .step { width: 24px; height: 24px; padding: 0; }

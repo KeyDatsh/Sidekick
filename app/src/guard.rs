@@ -29,7 +29,7 @@ pub fn run() -> bool {
             Err(_) if crashes.is_empty() => return false,
             Err(e) => {
                 log(&format!("restart failed: {e}"));
-                warn(&format!("Sidekick впав і не зміг запуститися знову: {e}.\n\n{SILENCE}"));
+                warn(&format!("Sidekick crashed and could not restart: {e}.\n\n{SILENCE}"));
                 return true;
             }
         };
@@ -42,7 +42,7 @@ pub fn run() -> bool {
         crashes.push(Instant::now());
         if crashes.len() > MAX_RESTARTS {
             warn(&format!(
-                "Sidekick впав {} рази за 10 хвилин, тому більше не перезапускається.\n\n{SILENCE}\n\nДеталі: {}",
+                "Sidekick crashed {} times in 10 minutes, so it will not restart again.\n\n{SILENCE}\n\nDetails: {}",
                 crashes.len(),
                 log_path().display()
             ));
@@ -50,12 +50,12 @@ pub fn run() -> bool {
         }
         // Not blocking: the app is back as soon as possible, the box waits for the user.
         std::thread::spawn(|| {
-            warn("Sidekick впав і перезапустився сам. Якщо йде дзвінок, там могла бути тиша кілька секунд.")
+            warn("Sidekick crashed and restarted itself. If a call is on, it may have been silent for a few seconds.")
         });
     }
 }
 
-const SILENCE: &str = "Якщо йде дзвінок, там зараз тиша: вибери в програмі дзвінка справжній мікрофон замість «CABLE Output».";
+const SILENCE: &str = "If a call is on, it is silent now: in the call app, choose your real microphone instead of “CABLE Output”.";
 
 fn describe(status: ExitStatus) -> String {
     match status.code() {

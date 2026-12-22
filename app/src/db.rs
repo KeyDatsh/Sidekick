@@ -40,6 +40,26 @@ CREATE TABLE IF NOT EXISTS report_rows (
     PRIMARY KEY (day, project_id)
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS assistant_log (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,              -- local time, YYYY-MM-DD HH:MM:SS
+    kind TEXT NOT NULL,            -- request, tool, reply
+    text TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY,
+    created TEXT NOT NULL,         -- local time, YYYY-MM-DD HH:MM
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    project_id INTEGER REFERENCES projects(id)
+);
+CREATE TABLE IF NOT EXISTS reminders (
+    id INTEGER PRIMARY KEY,
+    due TEXT NOT NULL,             -- local time, YYYY-MM-DD HH:MM
+    text TEXT NOT NULL,
+    repeat TEXT NOT NULL DEFAULT '', -- '', daily, weekdays, weekly, monthly
+    done INTEGER NOT NULL DEFAULT 0
+);
 DROP TABLE IF EXISTS ticket_memos;
 CREATE TABLE IF NOT EXISTS task_memos (
     day TEXT NOT NULL,
@@ -94,6 +114,25 @@ pub struct Task {
     pub carried_from: Option<String>,
     pub started: bool,
     pub done: bool,
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub struct Note {
+    pub id: i64,
+    pub created: String,
+    pub title: String,
+    pub body: String,
+    pub project_id: Option<i64>,
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub struct Reminder {
+    pub id: i64,
+    /// Local time, YYYY-MM-DD HH:MM.
+    pub due: String,
+    pub text: String,
+    /// '', daily, weekdays, weekly, monthly.
+    pub repeat: String,
 }
 
 #[derive(Serialize, Debug)]
@@ -263,6 +302,16 @@ impl Db {
     }
 
     /// None: tasks for later.
+    /// Tasks on any day whose title or text contains `text` (a ticket key), case and all.
+    pub fn tasks_naming(&self, text: &str) -> Res<Vec<Task>> {
+        let mut q = self.0.prepare(
+            "SELECT id, title, body, project_id, day, carried_from, started_on IS NOT NULL, done_on IS NOT NULL
+             FROM tasks WHERE instr(title, ?1) > 0 OR instr(body, ?1) > 0 ORDER BY id",
+        )?;
+        let rows = q.query_map([text], task)?.collect();
+        rows
+    }
+
     pub fn tasks(&self, day: Option<&str>) -> Res<Vec<Task>> {
         let mut q = self.0.prepare(
             "SELECT id, title, body, project_id, day, carried_from, started_on IS NOT NULL, done_on IS NOT NULL
@@ -347,7 +396,7 @@ impl Db {
             .0
             .query_row("SELECT id, client, name FROM projects WHERE id = ?1", [project_id], project)
             .optional()?
-            .map_or("Без проєкту".to_owned(), |p| p.label());
+            .map_or("No project".to_owned(), |p| p.label());
         Ok(ReportRow { project_id, label, tasks: vec![], work: vec![] })
     }
 
@@ -368,6 +417,66 @@ impl Db {
     }
 
     // Settings
+
+    pub fn add_note(&self, title: &str, body: &str, project: Option<i64>) -> Res<i64> {
+        let created = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+        self.0.execute(
+            "INSERT INTO notes (created, title, body, project_id) VALUES (?1, ?2, ?3, ?4)",
+            params![created, title, body, project],
+        )?;
+        Ok(self.0.last_insert_rowid())
+    }
+
+    /// Newest first. `query`: words that must all appear in the title or the text; empty for all.
+    pub fn notes(&self, query: &str, limit: i64) -> Res<Vec<Note>> {
+        let words: Vec<String> = query.split_whitespace().map(|w| format!("%{}%", w.to_lowercase())).collect();
+        let mut sql = "SELECT id, created, title, body, project_id FROM notes WHERE 1".to_owned();
+        for i in 0..words.len() {
+            sql += &format!(" AND lower(title || ' ' || body) LIKE ?{}", i + 1);
+        }
+        sql += &format!(" ORDER BY id DESC LIMIT {limit}");
+        let mut st = self.0.prepare(&sql)?;
+        let rows = st.query_map(rusqlite::params_from_iter(words.iter()), |r| {
+            Ok(Note { id: r.get(0)?, created: r.get(1)?, title: r.get(2)?, body: r.get(3)?, project_id: r.get(4)? })
+        })?;
+        rows.collect()
+    }
+
+    pub fn delete_note(&self, id: i64) -> Res<bool> {
+        Ok(self.0.execute("DELETE FROM notes WHERE id = ?1", [id])? > 0)
+    }
+
+    pub fn add_reminder(&self, due: &str, text: &str, repeat: &str) -> Res<i64> {
+        self.0.execute("INSERT INTO reminders (due, text, repeat) VALUES (?1, ?2, ?3)", params![due, text, repeat])?;
+        Ok(self.0.last_insert_rowid())
+    }
+
+    /// Reminders still to come, soonest first.
+    pub fn reminders(&self) -> Res<Vec<Reminder>> {
+        let mut st = self.0.prepare("SELECT id, due, text, repeat FROM reminders WHERE done = 0 ORDER BY due, id")?;
+        let rows = st.query_map([], |r| Ok(Reminder { id: r.get(0)?, due: r.get(1)?, text: r.get(2)?, repeat: r.get(3)? }))?;
+        rows.collect()
+    }
+
+    pub fn cancel_reminder(&self, id: i64) -> Res<bool> {
+        Ok(self.0.execute("UPDATE reminders SET done = 1 WHERE id = ?1 AND done = 0", [id])? > 0)
+    }
+
+    /// After a reminder went off: the next time for a repeating one, else done.
+    pub fn reminder_fired(&self, id: i64, next: Option<&str>) -> Res<()> {
+        match next {
+            Some(due) => self.0.execute("UPDATE reminders SET due = ?2 WHERE id = ?1", params![id, due])?,
+            None => self.0.execute("UPDATE reminders SET done = 1 WHERE id = ?1", [id])?,
+        };
+        Ok(())
+    }
+
+    /// What the assistant was asked, which tools it ran and what it answered.
+    pub fn log_assistant(&self, kind: &str, text: &str) -> Res<()> {
+        let at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        self.0.execute("INSERT INTO assistant_log (at, kind, text) VALUES (?1, ?2, ?3)", params![at, kind, text])?;
+        Ok(())
+    }
 
     pub fn setting(&self, key: &str) -> Res<Option<String>> {
         self.0
@@ -438,6 +547,25 @@ fn task(r: &Row) -> Res<Task> {
         started: r.get(6)?,
         done: r.get(7)?,
     })
+}
+
+#[cfg(test)]
+mod note_tests {
+    use super::*;
+
+    #[test]
+    fn notes_are_found_by_every_word_and_reminders_repeat() {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        db.add_note("Toyber payments", "Stripe keys are in 1Password", None).unwrap();
+        db.add_note("Groceries", "milk", None).unwrap();
+        assert_eq!(db.notes("stripe toyber", 10).unwrap().len(), 1);
+        assert_eq!(db.notes("", 10).unwrap()[0].title, "Groceries");
+        let id = db.add_reminder("2026-12-22 15:00", "Call Frank", "daily").unwrap();
+        db.reminder_fired(id, Some("2026-12-23 15:00")).unwrap();
+        assert_eq!(db.reminders().unwrap()[0].due, "2026-12-23 15:00");
+        assert!(db.cancel_reminder(id).unwrap());
+        assert!(db.reminders().unwrap().is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -516,7 +644,7 @@ mod tests {
         assert_eq!(
             got,
             [
-                ("Без проєкту", vec!["no project"]),
+                ("No project", vec!["no project"]),
                 ("A · Mobile", vec!["done", "started"]),
                 ("B", vec!["running since monday"]),
             ]

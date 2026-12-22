@@ -81,14 +81,14 @@ fn set_status(handle: &AppHandle, inner: &mut Inner, status: Status) {
     let _ = handle.emit("meeting_status", status);
 }
 
-fn worker_path() -> Result<PathBuf, String> {
+pub(crate) fn worker_path() -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("SIDEKICK_SPEECH_BIN") {
         return Ok(path.into());
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let path = exe.with_file_name("sidekick-speech.exe");
     if !path.exists() {
-        return Err(format!("Немає {}. Його збирає app/speech/build.sh.", path.display()));
+        return Err(format!("{} is missing: app/speech/build.sh builds it.", path.display()));
     }
     Ok(path)
 }
@@ -108,27 +108,20 @@ pub fn start(handle: &AppHandle, models: PathBuf, mic: &str, log: PathBuf) -> Re
         command.arg("--mic").arg(mic.trim());
     }
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log);
-    // The worker loads cuBLAS at start; the CUDA installer sets CUDA_PATH but not always PATH.
-    if let Some(cuda) = std::env::var_os("CUDA_PATH") {
-        let mut paths = vec![PathBuf::from(cuda).join("bin")];
-        paths.extend(std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default());
-        if let Ok(path) = std::env::join_paths(paths) {
-            command.env("PATH", path);
-        }
-    }
+    cuda_path(&mut command);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = command.spawn().map_err(|e| format!("Не вдалося запустити розпізнавання: {e}"))?;
+    let mut child = command.spawn().map_err(|e| format!("Could not start speech recognition: {e}"))?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     inner.stdin = child.stdin.take();
     let id = app.db().start_meeting(&now()).map_err(|e| e.to_string())?;
     inner.child = Some(child);
     inner.id = Some(id);
-    set_status(handle, &mut inner, Status { running: true, note: "Завантаження моделей…".into(), error: false });
+    set_status(handle, &mut inner, Status { running: true, note: "Loading models…".into(), error: false });
     drop(inner);
 
     let handle = handle.clone();
@@ -145,6 +138,17 @@ pub fn start(handle: &AppHandle, models: PathBuf, mic: &str, log: PathBuf) -> Re
     Ok(())
 }
 
+/// The worker loads cuBLAS at start; the CUDA installer sets CUDA_PATH but not always PATH.
+pub(crate) fn cuda_path(command: &mut Command) {
+    if let Some(cuda) = std::env::var_os("CUDA_PATH") {
+        let mut paths = vec![PathBuf::from(cuda).join("bin")];
+        paths.extend(std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default());
+        if let Ok(path) = std::env::join_paths(paths) {
+            command.env("PATH", path);
+        }
+    }
+}
+
 fn on_message(handle: &AppHandle, id: i64, msg: Msg) {
     let app = handle.state::<App>();
     let mut inner = app.meeting.lock();
@@ -155,10 +159,10 @@ fn on_message(handle: &AppHandle, id: i64, msg: Msg) {
         Msg::Loading => {}
         Msg::Ready { device, mic, mic_error } => {
             let pause = match (mic, mic_error) {
-                (Some(mic), _) => format!("пауза: {mic}"),
-                (None, e) => format!("перекладу в паузі не буде: {}", e.unwrap_or_default()),
+                (Some(mic), _) => format!("pause: {mic}"),
+                (None, e) => format!("no translation in pause mode: {}", e.unwrap_or_default()),
             };
-            set_status(handle, &mut inner, Status { running: true, note: format!("Слухаю: {device}; {pause}"), error: false })
+            set_status(handle, &mut inner, Status { running: true, note: format!("Listening: {device}; {pause}"), error: false })
         }
         Msg::Error { message } => set_status(handle, &mut inner, Status { running: true, note: message, error: true }),
         Msg::Partial { .. } => {
@@ -199,7 +203,7 @@ fn exited(handle: &AppHandle, id: i64) {
     // Keep an error the worker reported; otherwise say it ended.
     let mut status = Status { running: false, ..inner.status.clone() };
     if !status.error {
-        status.note = format!("Розпізнавання зупинилося (код {}). Подробиці в speech.log.", code.map_or("?".into(), |c| c.to_string()));
+        status.note = format!("Speech recognition stopped (code {}). Details are in speech.log.", code.map_or("?".into(), |c| c.to_string()));
         status.error = true;
     }
     set_status(handle, &mut inner, status);

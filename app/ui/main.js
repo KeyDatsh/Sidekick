@@ -83,7 +83,7 @@ const act = (fn) => async (...args) => {
 
 // Dates
 
-const WEEKDAYS = ['Нд', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const date = (iso) => new Date(iso + 'T00:00:00');
 const isoOf = (d) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -98,13 +98,13 @@ const nextWorkday = (iso) => {
   while ([0, 6].includes(date(d).getDay())) d = addDays(d, 1);
   return d;
 };
-const dayShort = (iso) => (iso === null ? 'Пізніше' : `${WEEKDAYS[date(iso).getDay()]} ${date(iso).getDate()}`);
+const dayShort = (iso) => (iso === null ? 'Later' : `${WEEKDAYS[date(iso).getDay()]} ${date(iso).getDate()}`);
 const dayName = (iso) => {
-  if (iso === ui.snap.today) return 'Сьогодні';
-  if (iso === addDays(ui.snap.today, 1)) return 'Завтра';
+  if (iso === ui.snap.today) return 'Today';
+  if (iso === addDays(ui.snap.today, 1)) return 'Tomorrow';
   return dayShort(iso);
 };
-const dayLong = (iso) => date(iso).toLocaleDateString('uk-UA', { weekday: 'long', day: 'numeric', month: 'long' });
+const dayLong = (iso) => date(iso).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
 
 const projectLabel = (id) => {
   const p = ui.snap.projects.find((p) => p.id === id);
@@ -112,16 +112,12 @@ const projectLabel = (id) => {
 };
 const carried = (t) => {
   if (!t.carried_from) return '';
-  return t.carried_from === addDays(ui.snap.today, -1) ? 'з учора' : `з ${dayShort(t.carried_from)}`;
+  return t.carried_from === addDays(ui.snap.today, -1) ? 'from yesterday' : `from ${dayShort(t.carried_from)}`;
 };
 const hotkeyLabel = (s) => s.replace(/Key|Digit/g, '').replaceAll('+', ' + ');
-// plural(3, 'запит', 'запити', 'запитів') → '3 запити'
-const plural = (n, one, few, many) => {
-  const d = n % 10, dd = n % 100;
-  const word = d === 1 && dd !== 11 ? one : d >= 2 && d <= 4 && (dd < 12 || dd > 14) ? few : many;
-  return `${n} ${word}`;
-};
-const duration = (m) => (m < 60 ? `${m} хв` : `${String(Math.round(m / 6) / 10).replace('.', ',')} год`);
+// plural(3, 'request', 'requests') → '3 requests'
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const duration = (m) => (m < 60 ? `${m} min` : `${Math.round(m / 6) / 10} h`);
 
 // Data and drawing
 
@@ -247,14 +243,14 @@ function drag(el) {
 function header() {
   const tab = (view, text) => h(`button.ghost${ui.view === view ? '.on' : ''}`, { onclick: () => go(view) }, text);
   const running = meeting.status.running;
-  return h('div.row.tabs', {}, tab('tasks', 'Задачі'), tab('report', 'Звіт'), h('span.grow'),
+  return h('div.row.tabs', {}, tab('tasks', 'Tasks'), tab('report', 'Report'), tab('assistant', 'Assistant'), tab('notes', 'Notes'), h('span.grow'),
     h(`button.meet${ui.view === 'meeting' ? '.on' : ''}${running ? '.live' : ''}`,
-      { onclick: () => go('meeting'), title: running ? 'Мітинг іде' : 'Субтитри й пауза для дзвінка' },
-      icon('mic'), running ? 'Мітинг іде' : 'Мітинг'),
+      { onclick: () => go('meeting'), title: running ? 'Meeting on' : 'Subtitles and pause for calls' },
+      icon('mic'), running ? 'Meeting on' : 'Meeting'),
     h('span.divider'),
     h(`button.ghost.icon${ui.view === 'settings' ? '.on' : ''}`,
-      { onclick: () => go('settings'), ariaLabel: 'Налаштування', title: 'Налаштування' }, icon('gear', 15)),
-    h('button.ghost', { onclick: () => invoke('deactivate'), title: 'Сховати (Esc)' }, 'Esc'));
+      { onclick: () => go('settings'), ariaLabel: 'Settings', title: 'Settings' }, icon('gear', 15)),
+    h('button.ghost', { onclick: () => invoke('deactivate'), title: 'Hide (Esc)' }, 'Esc'));
 }
 
 // Subtitle lines, newest at the bottom; the unfinished phrase in grey.
@@ -263,25 +259,25 @@ function subtitles(limit) {
   // The newest one of them is already in the pause card while that is shown.
   const all = pauseCard() && meeting.lines.at(-1)?.me ? meeting.lines.slice(0, -1) : meeting.lines;
   const lines = all.slice(-limit).map((l) => (l.me
-    ? h('div.sub.me', {}, h('div.uk', {}, l.en), h('div.en', {}, `Ти: ${l.uk}`))
+    ? h('div.sub.me', {}, h('div.uk', {}, l.en), h('div.en', {}, `You: ${l.uk}`))
     : h('div.sub', {}, h('div.uk', {}, l.uk), h('div.en', {}, l.en))));
   const p = meeting.partial;
   return h('div.subs', {}, lines, p && h('div.sub.partial', {}, h('div.uk', {}, p.uk), h('div.en', {}, p.en)),
-    !lines.length && !p && h('span.muted', {}, 'Чекаю, поки хтось заговорить…'));
+    !lines.length && !p && h('span.muted', {}, 'Waiting for someone to speak…'));
 }
 
 function pauseCard() {
   if (pause.held) {
     const p = pause.partial;
     return h('div.card.pausing', {},
-      h('b', {}, 'Пауза: тебе чує тільки асистент'),
-      !pause.meeting && h('span.muted', {}, 'Мітинг не запущено, тож перекладу не буде. Дзвінок тебе все одно не чує.'),
+      h('b', {}, 'Paused: only the assistant hears you'),
+      !pause.meeting && h('span.muted', {}, 'The meeting is not running, so there is no translation. The call still cannot hear you.'),
       p && h('div.say', {}, p.en), p && h('span.muted', {}, p.uk));
   }
   const last = pause.last;
   if (!last || Date.now() - last.at > PAUSE_SHOWN_MS) return null;
   return h('div.card.said', {},
-    last.en ? h('div.say', {}, last.en) : h('span.muted', {}, 'Не розчув, спробуй ще раз.'),
+    last.en ? h('div.say', {}, last.en) : h('span.muted', {}, 'Didn’t catch that, try again.'),
     last.uk && h('span.muted', {}, last.uk));
 }
 
@@ -291,16 +287,16 @@ function meetingNote() {
 }
 
 // In layout mode the see-through windows say how to move them.
-const layoutHint = () => ui.layout && h('div.hint', {}, 'Тягни, щоб перемістити. Краї змінюють розмір.');
+const layoutHint = () => ui.layout && h('div.hint', {}, 'Drag to move. Drag the edges to resize.');
 
 function meetingOverlay() {
   if (!meeting.status.running && !pauseCard()) {
-    return [h('b', {}, 'Вікно мітингу'), h('span.muted.grow', {}, 'Тут будуть субтитри й фраза в режимі паузи.'), layoutHint()];
+    return [h('b', {}, 'Meeting window'), h('span.muted.grow', {}, 'Subtitles and the pause-mode phrase show up here.'), layoutHint()];
   }
   return [
     meeting.status.running ? subtitles(pauseCard() ? 3 : 20) : h('span.grow'),
     pauseCard(),
-    h('div.row', {}, meetingNote() || h('span.grow'), h('span.dim', {}, `${hotkeyLabel(ui.snap.settings.toggle_hotkey)}: керування`)),
+    h('div.row', {}, meetingNote() || h('span.grow'), h('span.dim', {}, `${hotkeyLabel(ui.snap.settings.toggle_hotkey)}: controls`)),
     layoutHint(),
   ];
 }
@@ -309,11 +305,12 @@ function tasksOverlay() {
   const tasks = ui.snap.today_tasks;
   const open = tasks.filter((t) => !t.done);
   return [
-    h('div.row', {}, h('b.grow', {}, `Сьогодні · ${tasks.length - open.length} з ${tasks.length} готово`),
+    assistantCard(),
+    h('div.row', {}, h('b.grow', {}, `Today · ${tasks.length - open.length} of ${tasks.length} done`),
       h('span.muted', {}, dayShort(ui.snap.today))),
     h('div.scroll', {}, open.map((t) =>
       h('div.row', {}, h(`span.dot${t.started ? '' : '.idle'}`), h('span.grow.clip', {}, t.title), h('span.muted', {}, projectLabel(t.project_id))))),
-    layoutHint() || h('div.muted', {}, `${hotkeyLabel(ui.snap.settings.toggle_hotkey)}: керування. Мишка проходить крізь вікно.`),
+    layoutHint() || h('div.muted', {}, `${hotkeyLabel(ui.snap.settings.toggle_hotkey)}: controls. The mouse passes through this window.`),
   ];
 }
 
@@ -330,30 +327,30 @@ function askDelete(id) {
 function taskRow(t) {
   const sure = ui.deleting === t.id;
   const remove = h(`button${sure ? '.bad' : ''}`, {
-    title: 'Видалити задачу',
+    title: 'Delete task',
     onclick: sure
       ? act(async () => { ui.deleting = null; await call('delete_task', { id: t.id }); })
       : () => askDelete(t.id),
-  }, sure ? 'Точно видалити?' : '✕');
+  }, sure ? 'Really delete?' : '✕');
   const start = act(() => call('set_started', { id: t.id, started: !t.started }));
   const moving = ui.moveMenu?.id === t.id;
   const move = h(`button.move${moving ? '.on' : ''}`, {
-    title: 'Перенести на інший день',
-    ariaLabel: 'Перенести на інший день',
+    title: 'Move to another day',
+    ariaLabel: 'Move to another day',
     ariaHasPopup: 'menu',
     ariaExpanded: String(moving),
     onclick: (e) => openMoveMenu(t, e.currentTarget),
   }, icon('move'));
   return h(`div.task${t.done ? '.done' : '.open'}${sure ? '.asking' : ''}${moving ? '.moving' : ''}`, { 'data-id': t.id },
     h(`button.check${t.done ? '.done' : t.started ? '.started' : ''}`, {
-      title: t.done ? 'Відкрити знову' : 'Готово',
+      title: t.done ? 'Reopen' : 'Done',
       onclick: act(() => call('set_done', { id: t.id, done: !t.done })),
     }, t.done ? '✓' : ''),
     h('button.title.clip', { title: t.body || t.title, onclick: () => { ui.editing = t; ui.view = 'edit'; draw(); } }, t.title),
-    t.started && !t.done && h('span.dim', {}, 'в роботі'),
+    t.started && !t.done && h('span.dim', {}, 'in progress'),
     h('span.dim', {}, carried(t)),
     h('span.acts', {},
-      !t.done && h('button', { onclick: start, title: 'Позначити, що робота почалась (потрапить у звіт)' }, t.started ? '■' : '▶'),
+      !t.done && h('button', { onclick: start, title: 'Mark as started (it goes into the report)' }, t.started ? '■' : '▶'),
       !t.done && move, remove),
     projectLabel(t.project_id) && h('span.chip', {}, projectLabel(t.project_id)));
 }
@@ -381,16 +378,16 @@ function moveMenu() {
   const m = ui.moveMenu;
   if (!m || !ui.active) return null;
   const t = m.task;
-  // «на завтра»: the working day after the task's own day, so the task moves one day on.
+  // «next day»: the working day after the task's own day, so the task moves one day on.
   const next = t.day && nextWorkday(t.day);
   const days = ui.snap.tabs.map((tab) => tab.day).filter((d) => d !== t.day && d !== next);
   const item = (text, day) => h('button', {
     role: 'menuitem',
     onclick: () => { ui.moveMenu = null; act(() => call('move_task', { id: t.id, day }))(); },
   }, text);
-  const items = [next && item(`на завтра · ${dayShort(next)}`, next), ...days.map((d) => item(d ? dayName(d) : 'Пізніше', d))]
+  const items = [next && item(`next day · ${dayShort(next)}`, next), ...days.map((d) => item(d ? dayName(d) : 'Later', d))]
     .filter(Boolean);
-  const menu = h('div.menu', { role: 'menu', ariaLabel: 'Перенести на' }, h('span.dim', {}, 'Перенести на'), items);
+  const menu = h('div.menu', { role: 'menu', ariaLabel: 'Move to' }, h('span.dim', {}, 'Move to'), items);
   menu.style.right = `${m.right}px`;
   // Downwards, unless the window ends too soon.
   if (window.innerHeight - m.top < 34 + items.length * 30) menu.style.bottom = `${m.bottom}px`;
@@ -420,10 +417,10 @@ function projectPicker(form) {
 
   const clientList = h('div.row.wrap');
   const projectList = h('div.row.wrap');
-  const projectRow = h('div.col', {}, h('label', {}, 'Проєкт'), projectList);
-  const newClient = h('input', { placeholder: 'Замовник' });
-  const newName = h('input', { placeholder: 'Проєкт (необов’язково)' });
-  const newRow = h('div.row', {}, newClient, newName, h('button', { type: 'button', onclick: () => add() }, 'Додати'));
+  const projectRow = h('div.col', {}, h('label', {}, 'Project'), projectList);
+  const newClient = h('input', { placeholder: 'Client' });
+  const newName = h('input', { placeholder: 'Project (optional)' });
+  const newRow = h('div.row', {}, newClient, newName, h('button', { type: 'button', onclick: () => add() }, 'Add'));
   newRow.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); add(); } });
 
   const paint = () => {
@@ -432,9 +429,9 @@ function projectPicker(form) {
       || projectsOf(c).some((p) => p.name.toLowerCase().includes(f)));
     clientList.replaceChildren(
       // Suggested by the AI and created with the task; a click drops it.
-      !!form.newProject && h('button.choice.on', { type: 'button', title: 'Буде створено разом із задачею. Натисни, щоб прибрати.',
+      !!form.newProject && h('button.choice.on', { type: 'button', title: 'Will be created together with the task. Click to remove.',
         onclick: () => { form.newProject = null; paint(); } },
-      `+ ${form.newProject.client}${form.newProject.name ? ` · ${form.newProject.name}` : ''} (новий)`),
+      `+ ${form.newProject.client}${form.newProject.name ? ` · ${form.newProject.name}` : ''} (new)`),
       ...shown.slice(0, 10).map((c) => chip(client === c && !form.newProject, c, () => {
         client = c;
         form.project = projectsOf(c)[0].id;
@@ -442,20 +439,20 @@ function projectPicker(form) {
         adding = null;
         paint();
       })),
-      chip(form.project === null && !form.newProject, 'Без замовника', () => {
+      chip(form.project === null && !form.newProject, 'No client', () => {
         client = null; form.project = null; form.newProject = null; adding = null; paint();
       }),
-      plus('client', '+ Новий замовник'));
+      plus('client', '+ New client'));
     projectRow.style.display = client && !form.newProject ? '' : 'none';
     if (client) {
       projectList.replaceChildren(
-        ...projectsOf(client).map((p) => chip(form.project === p.id, p.name || 'Без проєкту',
+        ...projectsOf(client).map((p) => chip(form.project === p.id, p.name || 'No project',
           () => { form.project = p.id; form.newProject = null; paint(); })),
-        plus('project', '+ Новий проєкт'));
+        plus('project', '+ New project'));
     }
     newRow.style.display = adding ? 'flex' : 'none';
     newClient.style.display = adding === 'client' ? '' : 'none';
-    newName.placeholder = adding === 'client' ? 'Проєкт (необов’язково)' : `Новий проєкт для «${client}»`;
+    newName.placeholder = adding === 'client' ? 'Project (optional)' : `New project for “${client}”`;
   };
 
   const add = async () => {
@@ -474,8 +471,8 @@ function projectPicker(form) {
   };
 
   box.append(
-    h('div.row', {}, h('label.grow', {}, 'Замовник'),
-      clients().length > 6 && h('input', { placeholder: 'Пошук', style: 'width:140px', oninput: (e) => { filter = e.target.value; paint(); } })),
+    h('div.row', {}, h('label.grow', {}, 'Client'),
+      clients().length > 6 && h('input', { placeholder: 'Search', style: 'width:140px', oninput: (e) => { filter = e.target.value; paint(); } })),
     clientList, projectRow, newRow);
   paint();
   return box;
@@ -493,8 +490,8 @@ function taskForm(title, form, submitText, onsubmit, extra, titleExtra) {
   return [
     drag(h('div.row', {}, h('h1.grow', {}, title), titleExtra)),
     h('form.col.grow', { style: 'gap:10px;min-height:0', onsubmit: save, onkeydown: (e) => { if (e.key === 'Enter' && e.ctrlKey) save(e); } },
-      h('label.col', {}, 'Заголовок', h('input', { value: form.title, 'data-focus': '', oninput: (e) => (form.title = e.target.value) })),
-      h('label.col', {}, 'Текст', h('textarea', { value: form.body, rows: 3, oninput: (e) => (form.body = e.target.value) })),
+      h('label.col', {}, 'Title', h('input', { value: form.title, 'data-focus': '', oninput: (e) => (form.title = e.target.value) })),
+      h('label.col', {}, 'Description', h('textarea', { value: form.body, rows: 3, oninput: (e) => (form.body = e.target.value) })),
       projectPicker(form),
       h('span.grow'),
       h('div.row', {}, extra, h('span.grow'),
@@ -544,29 +541,29 @@ function cancelLogin() {
 function claudeLogin() {
   const login = ui.login;
   if (login?.url) {
-    const code = h('input', { placeholder: 'Код зі сторінки входу', autocomplete: 'off', 'data-focus': '',
+    const code = h('input', { placeholder: 'Code from the sign-in page', autocomplete: 'off', 'data-focus': '',
       onkeydown: (e) => e.key === 'Enter' && finishLogin(code.value) });
     return h('div.col', {},
-      h('span.dim', {}, 'Сторінка входу відкрилася в браузері. Увійди, і вона покаже код: встав його сюди.'),
+      h('span.dim', {}, 'The sign-in page opened in your browser. Sign in and it shows a code: paste it here.'),
       h('div.row', {}, code,
-        h('button', { onclick: () => finishLogin(code.value), disabled: !!login.busy }, login.busy ? 'Перевіряю…' : 'Готово'),
-        h('button.ghost', { onclick: cancelLogin }, 'Скасувати')),
+        h('button', { onclick: () => finishLogin(code.value), disabled: !!login.busy }, login.busy ? 'Checking…' : 'Done'),
+        h('button.ghost', { onclick: cancelLogin }, 'Cancel')),
       h('button.ghost', { style: 'align-self:flex-start', onclick: () => navigator.clipboard.writeText(login.url)
-        .then(() => toast('Посилання скопійовано', true), () => toast('Не вдалося скопіювати')) },
-      'Браузер не відкрився? Скопіювати посилання'));
+        .then(() => toast('Link copied', true), () => toast('Could not copy')) },
+      'Browser did not open? Copy the link'));
   }
   const text = {
-    key: 'Використовується збережений ключ API нижче.',
-    ant: 'Вхід у Claude виконано.',
-    expired: 'Вхід у Claude закінчився або ще не виконаний: звіт складатиметься з назв задач.',
-    none: 'Для входу потрібен ant (Anthropic CLI) у Windows або WSL: звіт складатиметься з назв задач.',
-  }[ui.auth] ?? 'Перевіряю…';
+    key: 'Using the saved API key below.',
+    ant: 'Signed in to Claude.',
+    expired: 'The Claude sign-in has expired or was never done: the report will use task titles.',
+    none: 'Signing in needs ant (Anthropic CLI) in Windows or WSL: the report will use task titles.',
+  }[ui.auth] ?? 'Checking…';
   const button = ['ant', 'expired'].includes(ui.auth) && h('button', { onclick: startLogin, disabled: !!login?.busy },
-    login?.busy ? 'Відкриваю…' : ui.auth === 'ant' ? 'Увійти знову' : 'Увійти');
+    login?.busy ? 'Opening…' : ui.auth === 'ant' ? 'Sign in again' : 'Sign in');
   return h('div.col', {}, h('div.row', {}, h(ui.auth === 'expired' ? 'span.bad.grow' : 'span.muted.grow', {}, text), button));
 }
 
-// «Почати роботу» opens the work apps, «Завершити роботу» closes them. `ui.work`: what is under way.
+// «Start work» opens the work apps, «Finish work» closes them. `ui.work`: what is under way.
 async function work(command, busyText) {
   ui.work = busyText;
   draw();
@@ -583,13 +580,13 @@ async function work(command, busyText) {
 // Settings: start with Windows, and the work apps. `ui.openApps`: apps with a window open, to pick from.
 // The saved folder links, loaded on each visit to the settings.
 function folderLinks() {
-  const box = h('div.col', { style: 'gap:2px' }, h('span.muted', {}, 'Завантаження…'));
+  const box = h('div.col', { style: 'gap:2px' }, h('span.muted', {}, 'Loading…'));
   const load = () => call('folder_links').then((links) => box.replaceChildren(
-    ...links.length ? [] : [h('span.muted', {}, 'Поки жодної: папки прив’язуються у звіті.')],
+    ...links.length ? [] : [h('span.muted', {}, 'None yet: folders are linked in the report.')],
     ...links.map((l) => h('div.row', {},
       h('span.grow.clip', { title: l.path }, folderName(l.path)),
       folderSelect(l.path, l.project, load),
-      h('button.ghost', { title: 'Забути цю папку', ariaLabel: `Забути ${folderName(l.path)}`,
+      h('button.ghost', { title: 'Forget this folder', ariaLabel: `Forget ${folderName(l.path)}`,
         onclick: () => call('forget_folder', { path: l.path }).then(load, console.error) }, '✕'))),
   ), console.error);
   load();
@@ -604,34 +601,34 @@ function workAppsSettings(s, save) {
     draw();
     call('open_apps').then((list) => { ui.openApps = list; draw(); }, () => { ui.openApps = null; draw(); });
   };
-  const path = h('input', { placeholder: 'Або шлях до .exe', autocomplete: 'off' });
+  const path = h('input', { placeholder: 'Or a path to an .exe', autocomplete: 'off' });
   const addPath = () => {
     const p = path.value.trim().replace(/^"|"$/g, '');
-    if (!/\.exe$/i.test(p)) return toast('Потрібен шлях до .exe');
+    if (!/\.exe$/i.test(p)) return toast('A path to an .exe is needed');
     const name = p.split(/[\\/]/).pop().replace(/\.exe$/i, '');
     add({ name: name.charAt(0).toUpperCase() + name.slice(1), path: p, app_id: null });
   };
   const offered = (ui.openApps || []).filter((a) => !has(a));
   return h('div.col', {},
     h('label.row', {}, h('input', { type: 'checkbox', checked: s.autostart,
-      onchange: (e) => { s.autostart = e.target.checked; save(); } }), 'Запускати Sidekick разом з Windows'),
+      onchange: (e) => { s.autostart = e.target.checked; save(); } }), 'Start Sidekick with Windows'),
     h('div.row.wrap', {},
       s.work_apps.map((a) => h('span.chip', { title: a.app_id || a.path }, a.name, ' ',
-        h('button.ghost', { style: 'padding:0 4px', title: 'Прибрати', onclick: () => {
+        h('button.ghost', { style: 'padding:0 4px', title: 'Remove', onclick: () => {
           s.work_apps = s.work_apps.filter((x) => x !== a);
           save();
         } }, '✕'))),
-      !s.work_apps.length && h('span.muted', {}, 'Поки жодної.')),
+      !s.work_apps.length && h('span.muted', {}, 'None yet.')),
     ui.openApps === null
-      ? h('button.ghost', { style: 'align-self:flex-start', onclick: pick }, '+ Додати з відкритих програм')
+      ? h('button.ghost', { style: 'align-self:flex-start', onclick: pick }, '+ Add from open apps')
       : h('div.row.wrap', {},
-        !ui.openApps.length ? h('span.muted', {}, 'Шукаю…')
+        !ui.openApps.length ? h('span.muted', {}, 'Looking…')
           : offered.length ? offered.map((a) => h('button.choice', { title: a.app_id || a.path, onclick: () => add(a) }, `+ ${a.name}`))
-            : h('span.muted', {}, 'Усі відкриті програми вже в списку.'),
-        h('button.ghost', { onclick: () => { ui.openApps = null; draw(); } }, 'Готово')),
+            : h('span.muted', {}, 'All open apps are already in the list.'),
+        h('button.ghost', { onclick: () => { ui.openApps = null; draw(); } }, 'Done')),
     h('div.row', { onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); addPath(); } } },
-      path, h('button', { onclick: addPath }, 'Додати')),
-    h('span.dim', {}, 'Закриття спершу просить програми закритися самим, а через 5 секунд закриває ті, що лишилися (наприклад, сховані в трей).'));
+      path, h('button', { onclick: addPath }, 'Add')),
+    h('span.dim', {}, 'Closing first asks the apps to close themselves, then after 5 seconds closes any that are left (for example, hidden in the tray).'));
 }
 
 const folderName = (path) => path.split(/[\\/]/).pop();
@@ -646,25 +643,25 @@ function folderSelect(path, current, done) {
       await call('assign_folder', { path, project: v === 'skip' ? null : Number(v) }).catch(console.error);
       done();
     },
-  }, current === undefined && h('option', { disabled: true, selected: true }, 'Проєкт…'),
+  }, current === undefined && h('option', { disabled: true, selected: true }, 'Project…'),
   ui.snap.projects.map((p) => h('option', { value: p.id, selected: current === p.id }, projectLabel(p.id))),
-  h('option', { value: 'skip', selected: current === null }, 'Не враховувати'));
+  h('option', { value: 'skip', selected: current === null }, 'Ignore'));
 }
 
-// Until «Почати день», today's list opens with what the day holds: tasks, and how many came over.
+// Until «Start the day», today's list opens with what the day holds: tasks, and how many came over.
 function planBanner() {
   if (!ui.snap.plan_due || ui.day !== ui.snap.today) return null;
   const open = ui.snap.today_tasks.filter((t) => !t.done);
   const carried = open.filter((t) => t.carried_from);
   const yesterday = addDays(ui.snap.today, -1);
-  const from = carried.every((t) => t.carried_from === yesterday) ? 'з учора' : 'з минулих днів';
+  const from = carried.every((t) => t.carried_from === yesterday) ? 'from yesterday' : 'from earlier days';
   const text = open.length
-    ? `${plural(open.length, 'задача', 'задачі', 'задач')}${carried.length ? `, ${carried.length} перенесено ${from}` : ''}. ` +
-      'Зайве перенеси на інший день через меню задачі.'
-    : 'На сьогодні задач немає.';
+    ? `${plural(open.length, 'task', 'tasks')}${carried.length ? `, ${carried.length} carried over ${from}` : ''}. ` +
+      'Move whatever does not fit to another day from the task menu.'
+    : 'No tasks for today.';
   return h('div.plan', {},
-    h('div.col.grow', { style: 'gap:2px' }, h('b', {}, 'План на сьогодні'), h('span.muted', {}, text)),
-    h('button.primary', { onclick: act(() => call('plan_seen')) }, 'Почати день'));
+    h('div.col.grow', { style: 'gap:2px' }, h('b', {}, 'Plan for today'), h('span.muted', {}, text)),
+    h('button.primary', { onclick: act(() => call('plan_seen')) }, 'Start the day'));
 }
 
 // The AI drafts a task from notes: title, short description, project. `ui.aiBusy` while it works.
@@ -686,11 +683,61 @@ async function aiDraft(notes) {
 
 const aiButton = (onclick, text = 'AI') => h('button.ai', {
   type: 'button', onclick, disabled: !!ui.aiBusy,
-  title: 'AI складе заголовок і короткий опис та підбере проєкт',
-}, icon('spark'), ui.aiBusy ? 'Складаю…' : text);
+  title: 'AI writes a title and a short description and picks the project',
+}, icon('spark'), ui.aiBusy ? 'Drafting…' : text);
 
 // The report's steps, in order.
-const STEPS = ['Проєкти', 'Що зроблено', 'Завершити'];
+const STEPS = ['Projects', 'What was done', 'Finish'];
+
+// The assistant lives in the backend (requests come from the window and the voice); `ui.snap.assistant`
+// is what it shows, kept fresh by the `assistant` event.
+function askAssistant(text) {
+  if (!text.trim()) return;
+  ui.askDraft = '';
+  invoke('ask_assistant', { text }).catch(console.error);
+}
+
+// Recent assistant news shows on the tasks window for a while.
+const CARD_SHOWN_MS = 25_000;
+ui.turnSeenAt = 0;
+
+function assistantTurn(t) {
+  if (t.me) return h('div.say.me', {}, t.text);
+  return h(`div.say${t.error ? '.error' : ''}`, {},
+    t.steps.length > 0 && h('div.steps-done', {}, t.steps.map((s) => h('div', {}, `· ${s}`))),
+    h('div.en', { lang: 'en' }, t.text),
+    t.uk && h('div.uk', { lang: 'uk' }, t.uk));
+}
+
+function confirmBox(question) {
+  const [head, ...detail] = question.split('\n');
+  return h('div.card.confirm', {},
+    h('b', {}, head),
+    detail.length > 0 && h('pre.detail', {}, detail.join('\n')),
+    CONTROL
+      ? h('div.row', {}, h('span.muted.grow', {}, 'Say “yes” or “no”, or click.'),
+        h('button.ghost', { onclick: () => invoke('answer_assistant', { yes: false }) }, 'No'),
+        h('button.primary', { onclick: () => invoke('answer_assistant', { yes: true }) }, 'Yes'))
+      : h('span.muted', {}, 'Say “yes” or “no”.'));
+}
+
+function listeningLine(heard) {
+  return h('div.row.listening', {}, h('span.dot.live'), h('span.grow', {}, heard || 'Listening…'));
+}
+
+// The card on the tasks window: listening, working, a question, or the latest reply.
+function assistantCard() {
+  const a = ui.snap.assistant;
+  if (!a) return null;
+  if (a.listening !== null && a.listening !== undefined) return h('div.card.assistant', {}, listeningLine(a.listening));
+  if (a.confirm) return confirmBox(a.confirm);
+  if (a.busy) {
+    return h('div.card.assistant', {}, h('span.muted', {}, a.steps.length ? `${a.steps.at(-1)}…` : 'Thinking…'));
+  }
+  const last = a.turns.at(-1);
+  if (!last || last.me || Date.now() - ui.turnSeenAt > CARD_SHOWN_MS) return null;
+  return h('div.card.assistant', {}, assistantTurn(last));
+}
 
 const views = {
   tasks() {
@@ -700,9 +747,9 @@ const views = {
         `${dayShort(t.day)} · ${t.open}`);
     });
     const input = h('input', {
-      placeholder: 'Нова задача…',
+      placeholder: 'New task…',
       'data-focus': '',
-      title: 'Enter: додати як є. Ctrl + Enter: скласти задачу з AI',
+      title: 'Enter: add as is. Ctrl + Enter: draft the task with AI',
       onkeydown: async (e) => {
         if (e.key === 'Enter' && e.ctrlKey) return openAi(input.value);
         if (e.key !== 'Enter' || !input.value.trim()) return;
@@ -715,9 +762,9 @@ const views = {
       header(),
       h('div.days', {}, tabs),
       planBanner(),
-      h('div.scroll', {}, ui.snap.tasks.map(taskRow), !ui.snap.tasks.length && h('span.muted', {}, 'Тут поки нічого немає.')),
+      h('div.scroll', {}, ui.snap.tasks.map(taskRow), !ui.snap.tasks.length && h('span.muted', {}, 'Nothing here yet.')),
       h('div.row.add', {}, h('div.grow', {}, input), aiButton(() => openAi(input.value))),
-      h('span.dim', {}, `${hotkeyLabel(ui.snap.settings.quick_hotkey)}: задача з буфера.`),
+      h('span.dim', {}, `${hotkeyLabel(ui.snap.settings.quick_hotkey)}: task from the clipboard.`),
     ];
   },
 
@@ -727,7 +774,7 @@ const views = {
       value: ui.aiNotes || '',
       'data-focus': '',
       style: 'flex:1;min-height:120px',
-      placeholder: 'Опиши задачу своїми словами або встав лист клієнта. AI складе заголовок і короткий опис та підбере замовника й проєкт: існуючий або новий.',
+      placeholder: 'Describe the task in your own words or paste a client’s email. AI writes a title and a short description and picks the client and project: an existing one or a new one.',
       oninput: (e) => (ui.aiNotes = e.target.value),
     });
     const run = async () => {
@@ -745,20 +792,20 @@ const views = {
     };
     notes.onkeydown = (e) => { if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); run(); } };
     return [
-      drag(h('div.row', {}, h('h1', {}, 'Нова задача з AI'))),
+      drag(h('div.row', {}, h('h1', {}, 'New task with AI'))),
       notes,
-      h('div.row', {}, h('span.dim.grow', {}, 'Ctrl + Enter: скласти. Задачу ще можна буде виправити.'),
+      h('div.row', {}, h('span.dim.grow', {}, 'Ctrl + Enter: draft. You can still edit the task afterwards.'),
         h('button.ghost', { onclick: escape }, 'Esc'),
-        h('button.primary.ai', { onclick: run, disabled: !!ui.aiBusy }, icon('spark'), ui.aiBusy ? 'Складаю…' : 'Скласти задачу')),
+        h('button.primary.ai', { onclick: run, disabled: !!ui.aiBusy }, icon('spark'), ui.aiBusy ? 'Drafting…' : 'Draft task')),
     ];
   },
 
   quick() {
     const form = ui.draft;
     const days = h('div.row.wrap');
-    const paint = () => days.replaceChildren(h('label', {}, 'День'), ...ui.snap.tabs.map((t) =>
+    const paint = () => days.replaceChildren(h('label', {}, 'Day'), ...ui.snap.tabs.map((t) =>
       h(`button.choice${form.day === t.day ? '.on' : ''}`, { type: 'button', onclick: () => { form.day = t.day; paint(); } },
-        t.day ? dayName(t.day) : 'Пізніше')));
+        t.day ? dayName(t.day) : 'Later')));
     paint();
     const fromAi = form.from === 'ai';
     // In the clipboard form: let the AI rewrite what was copied.
@@ -770,8 +817,8 @@ const views = {
         // call() showed the error
       }
       draw();
-    }, 'Скласти з AI');
-    return taskForm(fromAi ? 'Нова задача: перевір і створи' : 'Нова задача з буфера обміну', form, 'Створити · Enter', async (f) => {
+    }, 'Draft with AI');
+    return taskForm(fromAi ? 'New task: check it and create' : 'New task from the clipboard', form, 'Create · Enter', async (f) => {
       let project = f.project;
       if (f.newProject) project = await call('add_project', { client: f.newProject.client, name: f.newProject.name });
       await call('add_task', { title: f.title, body: f.body, project, day: f.day });
@@ -788,9 +835,9 @@ const views = {
     const remove = h('button.ghost.bad', { type: 'button', onclick: () => {
       if (remove.dataset.sure) act(async () => { await call('delete_task', { id: t.id }); go('tasks'); })();
       remove.dataset.sure = '1';
-      remove.textContent = 'Точно видалити?';
-    } }, 'Видалити');
-    return taskForm('Задача', form, 'Зберегти', async (f) => {
+      remove.textContent = 'Really delete?';
+    } }, 'Delete');
+    return taskForm('Task', form, 'Save', async (f) => {
       await call('update_task', { id: t.id, title: f.title, body: f.body, project: f.project });
       go('tasks');
     }, remove);
@@ -803,30 +850,30 @@ const views = {
     const hour = new Date().getHours();
     const startWork = async () => {
       if (!apps.length) {
-        toast('Спершу додай робочі програми', true);
+        toast('Add work apps first', true);
         return go('settings');
       }
-      await work('start_work', 'Відкриваю…');
+      await work('start_work', 'Opening…');
       next();
     };
     return [
       h('div.start', {},
         h('img.logo', { src: 'icon.png', alt: '' }),
-        h('h1', {}, hour < 12 ? 'Доброго ранку' : hour < 18 ? 'Добрий день' : 'Добрий вечір'),
+        h('h1', {}, hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'),
         h('span.muted', {}, dayLong(ui.snap.today)),
         h('button.primary.big', { onclick: startWork, disabled: !!ui.work, 'data-focus': '' },
-          ui.work ? 'Відкриваю…' : '▶ Почати роботу'),
-        h('span.dim', {}, apps.length ? `Відкриє: ${apps.map((a) => a.name).join(', ')}` : 'Робочі програми додаються в налаштуваннях.'),
-        h('button.big', { onclick: next, disabled: !!ui.work }, 'Продовжити'),
-        h('button.ghost.big', { onclick: () => invoke('quit') }, 'Закрити Sidekick')),
+          ui.work ? 'Opening…' : '▶ Start work'),
+        h('span.dim', {}, apps.length ? `Opens: ${apps.map((a) => a.name).join(', ')}` : 'Work apps are added in Settings.'),
+        h('button.big', { onclick: next, disabled: !!ui.work }, 'Continue'),
+        h('button.ghost.big', { onclick: () => invoke('quit') }, 'Close Sidekick')),
     ];
   },
 
   report() {
     const day = ui.reportDay ?? ui.snap.today;
-    const body = h('div.scroll', {}, h('span.muted', {}, 'Завантаження…'));
-    const generate = h('button', {}, 'Скласти');
-    const copyAll = h('button', {}, 'Копіювати все');
+    const body = h('div.scroll', {}, h('span.muted', {}, 'Loading…'));
+    const generate = h('button', {}, 'Draft');
+    const copyAll = h('button', {}, 'Copy all');
     const stepper = h('div.steps');
     const actions = h('div.row');
     ui.reportStep ??= 1;
@@ -843,7 +890,7 @@ const views = {
         ...unassigned.map((f) => ({ folder: f, project: undefined })),
         ...rows.flatMap((r) => r.work.map((f) => ({ folder: f, project: r.project_id }))),
       ];
-      generate.textContent = list.some(({ task }) => memos[task.id]) ? 'Перегенерувати' : 'Скласти';
+      generate.textContent = list.some(({ task }) => memos[task.id]) ? 'Redraft' : 'Draft';
       generate.disabled = copyAll.disabled = !list.length;
       const step = ui.reportStep;
       stepper.replaceChildren(...STEPS.map((name, i) => h(`button.step${step === i + 1 ? '.on' : ''}`, {
@@ -854,22 +901,22 @@ const views = {
       // Parts left out are false, which replaceChildren would show as the word.
       const parts = {
         1: [
-          h('span.muted', {}, 'Папки, де за день працював Claude Code: до якого проєкту вони належать. Вибір запам\'ятовується.'),
+          h('span.muted', {}, 'Folders Claude Code worked in that day: pick the project each belongs to. The choice is remembered.'),
           ...folders.map(folderCard),
-          !folders.length && h('span.muted', {}, 'За цей день у Claude Code нічого не було.'),
+          !folders.length && h('span.muted', {}, 'Nothing in Claude Code that day.'),
         ],
         2: [
-          h('span.muted', {}, 'Що зроблено по задачах, коротко для клієнта. Текст можна правити.'),
+          h('span.muted', {}, 'What was done on each task, briefly, for the client. You can edit the text.'),
           ...list.map(taskCard),
-          !list.length && h('span.muted', {}, 'За цей день немає розпочатих чи закритих задач.'),
+          !list.length && h('span.muted', {}, 'No tasks were started or closed that day.'),
         ],
         3: [finishCard(list)],
       };
       body.replaceChildren(...parts[step].filter(Boolean));
       actions.replaceChildren(...{
-        1: [h(`span.grow.${left ? 'bad' : 'dim'}`, {}, left ? `Без проєкту: ${plural(left, 'папка', 'папки', 'папок')}` : ''),
-          next('Далі: що зроблено')],
-        2: [h('span.grow'), generate, copyAll, next('Далі')],
+        1: [h(`span.grow.${left ? 'bad' : 'dim'}`, {}, left ? `No project: ${plural(left, 'folder', 'folders')}` : ''),
+          next('Next: what was done')],
+        2: [h('span.grow'), generate, copyAll, next('Next')],
         3: [],
       }[step]);
     };
@@ -877,18 +924,18 @@ const views = {
     const finishCard = (list) => {
       const done = list.filter(({ task }) => task.done).length;
       const apps = ui.snap.settings.work_apps;
-      const finish = h('button.primary', { disabled: !!ui.work }, ui.work || '■ Завершити роботу');
+      const finish = h('button.primary', { disabled: !!ui.work }, ui.work || '■ Finish work');
       finish.onclick = async () => {
-        if (apps.length) await work('finish_work', 'Закриваю…');
+        if (apps.length) await work('finish_work', 'Closing…');
         ui.reportStep = 1;
         go('tasks');
         invoke('deactivate').catch(console.error);
       };
       return h('div.col', { style: 'gap:10px' },
-        h('span', {}, `Готово: ${done}, в роботі: ${list.length - done}.`),
+        h('span', {}, `Done: ${done}, in progress: ${list.length - done}.`),
         h('span.muted', {}, apps.length
-          ? `Закриються робочі програми: ${apps.map((a) => a.name).join(', ')}.`
-          : 'Робочих програм не налаштовано: вікно просто сховається.'),
+          ? `Work apps to close: ${apps.map((a) => a.name).join(', ')}.`
+          : 'No work apps set up: the window just hides.'),
         h('div.row', {}, finish));
     };
     // Work done in the project's folders: Claude Code requests, active time, commits.
@@ -897,14 +944,14 @@ const views = {
       const commits = work.reduce((a, f) => a + f.commits.length, 0);
       const active = work.reduce((a, f) => a + f.active_minutes, 0);
       const parts = [];
-      if (requests) parts.push(`Claude Code: ${plural(requests, 'запит', 'запити', 'запитів')}${active ? `, ~${duration(active)}` : ''}`);
-      if (commits) parts.push(plural(commits, 'коміт', 'коміти', 'комітів'));
+      if (requests) parts.push(`Claude Code: ${plural(requests, 'request', 'requests')}${active ? `, ~${duration(active)}` : ''}`);
+      if (commits) parts.push(plural(commits, 'commit', 'commits'));
       return parts.join(' · ');
     };
     // A task in progress or done that day, with its summary for the client.
     const taskCard = ({ task, label }) => {
       const count = h('span.dim');
-      const memo = h('textarea', { value: memos[task.id] ?? '', rows: 2, lang: 'en', placeholder: 'Що зроблено, для клієнта' });
+      const memo = h('textarea', { value: memos[task.id] ?? '', rows: 2, lang: 'en', placeholder: 'What was done, for the client' });
       const counter = () => {
         const n = [...memo.value].length;
         count.textContent = `${n} / 140`;
@@ -915,8 +962,8 @@ const views = {
       counter();
       return h('div.card', {},
         h('div.row', {}, h('b.grow.clip', { title: task.title }, task.title),
-          h('span.dim', {}, `${task.done ? 'готово' : 'в роботі'} · ${label}`),
-          h('button', { onclick: () => copy(memo.value) }, 'Копіювати')),
+          h('span.dim', {}, `${task.done ? 'done' : 'in progress'} · ${label}`),
+          h('button', { onclick: () => copy(memo.value) }, 'Copy')),
         memo,
         h('div.row', {}, h('span.dim.grow.clip', { title: task.body }, task.body), count));
     };
@@ -930,21 +977,21 @@ const views = {
     // After a folder moves to another project: its work goes with it.
     const reload = () => call('report', { day }).then(load).catch(console.error);
     const copy = async (text) => {
-      if (!text) return toast('Запис порожній');
-      await call('copy_text', { text }).then(() => toast('Скопійовано', true)).catch(console.error);
+      if (!text) return toast('The entry is empty');
+      await call('copy_text', { text }).then(() => toast('Copied', true)).catch(console.error);
     };
     copyAll.onclick = () => copy([
       ...tasks().filter(({ task }) => memos[task.id]).map(({ task }) => memos[task.id]),
     ].join('\n'));
     generate.onclick = async () => {
       generate.disabled = true;
-      generate.textContent = 'Складаю…';
+      generate.textContent = 'Drafting…';
       try {
         const result = await call('generate_report', { day });
         rows = result.report.rows;
         unassigned = result.report.unassigned;
         memos = result.report.task_memos;
-        if (!result.by_claude) toast('Немає входу в Claude: замість підсумків поставлено назви задач. Увійти можна в налаштуваннях.', true);
+        if (!result.by_claude) toast('Not signed in to Claude: task titles were used instead of summaries. You can sign in in Settings.', true);
       } catch (e) {
         console.error(e);
       }
@@ -954,13 +1001,93 @@ const views = {
     const shift = (n) => () => { ui.reportDay = addDays(day, n); draw(); };
     return [
       header(),
-      h('div.row', {}, h('button.ghost', { onclick: shift(-1), ariaLabel: 'Попередній день' }, '‹'),
-        h('h1', {}, `Звіт: ${dayLong(day)}`),
-        h('button.ghost', { onclick: shift(1), disabled: day >= ui.snap.today, ariaLabel: 'Наступний день' }, '›'),
+      h('div.row', {}, h('button.ghost', { onclick: shift(-1), ariaLabel: 'Previous day' }, '‹'),
+        h('h1', {}, `Report: ${dayLong(day)}`),
+        h('button.ghost', { onclick: shift(1), disabled: day >= ui.snap.today, ariaLabel: 'Next day' }, '›'),
         h('span.grow')),
       stepper,
       body,
       actions,
+    ];
+  },
+
+  assistant() {
+    const input = h('textarea', {
+      value: ui.askDraft || '',
+      rows: 2,
+      'data-focus': '',
+      placeholder: 'Ask or tell: “what did I do yesterday?”, “add a task for tomorrow…”, “find…”. Enter sends.',
+      oninput: (e) => (ui.askDraft = e.target.value),
+      onkeydown: (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); askAssistant(input.value); }
+      },
+    });
+    const a = ui.snap.assistant;
+    const v = ui.snap.voice;
+    const s = ui.snap.settings;
+    const voiceNote = !s.voice ? 'Voice commands are off (Settings).'
+      : v.error ? v.note
+        : `Hold ${hotkeyLabel(s.voice_hotkey)} and speak${s.wake_word ? ', or say “Jarvis, …”' : ''}. ${v.ready ? '' : v.note}`;
+    const log = h('div.scroll.chat', {},
+      !a.turns.length && !a.busy && h('span.muted', {},
+        'Tasks, notes, reminders, reports, your calendar, the web and your PC. Replies are spoken in English, with a Ukrainian translation. ' +
+        'Anything hard to undo is asked first.'),
+      a.turns.map(assistantTurn),
+      a.busy && h('div.say', {}, a.steps.map((st) => h('div.steps-done', {}, `· ${st}…`)), h('span.muted', {}, 'Thinking…')),
+      a.confirm && confirmBox(a.confirm),
+      a.listening != null && listeningLine(a.listening));
+    requestAnimationFrame(() => (log.scrollTop = log.scrollHeight));
+    return [
+      header(),
+      log,
+      input,
+      h('div.row', {},
+        h('button.ghost', { onclick: () => invoke('new_conversation'), disabled: a.busy }, 'New conversation'),
+        h('button.ghost', { onclick: () => invoke('stop_speaking'), title: 'Stop speaking' }, '■ Quiet'),
+        h(`span.grow.clip${v.error ? '.bad-text' : '.dim'}`, { title: voiceNote }, voiceNote),
+        h('button.primary', { onclick: () => askAssistant(input.value) }, a.busy ? 'Working…' : 'Send')),
+    ];
+  },
+  notes() {
+    const q = (ui.noteQuery || '').toLowerCase().split(/\s+/).filter(Boolean);
+    const notes = ui.snap.notes.filter((n) => q.every((w) => `${n.title}\n${n.body}`.toLowerCase().includes(w)));
+    const search = h('input', {
+      value: ui.noteQuery || '', placeholder: 'Search notes', 'data-focus': '',
+      oninput: (e) => { ui.noteQuery = e.target.value; draw(); },
+    });
+    const draft = h('textarea', {
+      value: ui.noteDraft || '', rows: 2, placeholder: 'A new note: the first line is its title. Ctrl+Enter saves.',
+      oninput: (e) => (ui.noteDraft = e.target.value),
+      onkeydown: (e) => { if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); saveNote(); } },
+    });
+    const saveNote = act(async () => {
+      await call('add_note', { text: draft.value });
+      ui.noteDraft = '';
+    });
+    const repeatLabel = { daily: 'every day', weekdays: 'on weekdays', weekly: 'every week', monthly: 'every month' };
+    const when = (due) => {
+      const [d, t] = due.split(' ');
+      return d === ui.snap.today ? `Today ${t}` : `${dayShort(d)} ${t}`;
+    };
+    return [
+      header(),
+      h('div.scroll', { style: 'gap:12px' },
+        h('section.group', {}, h('h2', {}, 'Reminders'),
+          !ui.snap.reminders.length && h('span.dim.note', {}, 'None. Ask the assistant: “remind me tomorrow at 10 to call Frank”.'),
+          ui.snap.reminders.map((r) => h('div.row', {},
+            h('span.muted', { style: 'min-width:110px' }, when(r.due)),
+            h('span.grow', {}, r.text, r.repeat && h('span.dim', {}, ` · ${repeatLabel[r.repeat] || r.repeat}`)),
+            h('button.ghost', { title: 'Cancel reminder', onclick: act(() => call('cancel_reminder', { id: r.id })) }, '✕')))),
+        h('section.group', {}, h('h2', {}, 'Notes'),
+          search,
+          !notes.length && h('span.dim.note', {}, q.length ? 'Nothing found.' : 'No notes yet. Write one below, or tell the assistant “note that…”.'),
+          notes.map((n) => h('div.card', {},
+            h('div.row', {}, h('b.grow', {}, n.title), h('span.dim', {}, dayShort(n.created.slice(0, 10))),
+              h('button.ghost', { title: 'Copy', onclick: () => call('copy_text', { text: n.body ? `${n.title}\n${n.body}` : n.title }).then(() => toast('Copied', true)) }, 'Copy'),
+              h('button.ghost', { title: 'Delete note', onclick: act(() => call('delete_note', { id: n.id })) }, '✕')),
+            n.body && h('div.uk', { style: 'white-space:pre-wrap;user-select:text' }, n.body))))),
+      draft,
+      h('div.row', {}, h('span.grow'), h('button.primary', { onclick: saveNote }, 'Save note')),
     ];
   },
 
@@ -977,30 +1104,30 @@ const views = {
           await call('start_meeting');
         }
       }),
-    }, s.running ? 'Завершити' : 'Почати мітинг');
+    }, s.running ? 'End meeting' : 'Start meeting');
     return [
       header(),
-      h('div.row', {}, h('h1', {}, 'Мітинг: субтитри EN → UA і пауза UA → EN'), h('span.grow'), toggle),
+      h('div.row', {}, h('h1', {}, 'Meeting: EN → UA subtitles and UA → EN pause'), h('span.grow'), toggle),
       meeting.status.note && h('div.row', {}, meetingNote()),
       s.running ? subtitles(200)
         : h('div.col.grow', {}, h('span.muted', {},
-          'Асистент слухає звук із пристрою виводу за замовчуванням, тобто те, що кажуть інші в дзвінку, і показує переклад. ' +
-          'Субтитри видно й тоді, коли вікно неактивне. Запуск триває кілька секунд: моделі завантажуються у відеокарту.')),
+          'The assistant listens to the default output device, that is, what others say on the call, and shows the translation. ' +
+          'Subtitles stay visible when the window is inactive. Starting takes a few seconds: the models load into the GPU.')),
       pauseCard(),
       h('div.row', {}, ui.snap.meeting.gate.on
-        ? h('span.dim.grow', {}, `Тримай ${hotkeyLabel(ui.snap.settings.pause_hotkey)}: дзвінок тебе не чує, а асистент перекладає українську на англійську.`)
+        ? h('span.dim.grow', {}, `Hold ${hotkeyLabel(ui.snap.settings.pause_hotkey)}: the call cannot hear you, and the assistant translates your Ukrainian into English.`)
         : h('span.bad.grow', {}, ui.snap.meeting.gate.note)),
     ];
   },
 
   settings() {
     const s = { ...ui.snap.settings };
-    const save = act(async () => { await call('save_settings', { settings: s }); toast('Збережено', true); });
+    const save = act(async () => { await call('save_settings', { settings: s }); toast('Saved', true); });
     const hotkey = (field) => {
       const input = h('input', {
         value: hotkeyLabel(s[field]),
         readOnly: true,
-        onfocus: () => (input.value = 'Натисни комбінацію…'),
+        onfocus: () => (input.value = 'Press a key combination…'),
         onblur: () => (input.value = hotkeyLabel(s[field])),
         onkeydown: (e) => {
           if (['Tab', 'Escape'].includes(e.key)) return;
@@ -1009,7 +1136,7 @@ const views = {
           if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return;
           const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift'].filter(Boolean);
           const fkey = /^F\d+$/.test(e.code);
-          if (!fkey && !e.ctrlKey && !e.altKey) return toast('Потрібен Ctrl або Alt, або клавіша F1–F24');
+          if (!fkey && !e.ctrlKey && !e.altKey) return toast('Use Ctrl or Alt, or a key from F1 to F24');
           s[field] = [...mods, e.code].join('+');
           input.blur();
           save();
@@ -1020,14 +1147,14 @@ const views = {
     // Device lists come from Windows on each visit to the settings.
     const select = (field, defaultLabel) => h('select', { onchange: (e) => { s[field] = e.target.value; save(); } },
       h('option', { value: s[field] }, s[field] || defaultLabel));
-    const devices = { mic: select('mic_device', 'За замовчуванням'), cable: select('cable_device', 'CABLE Input') };
+    const devices = { mic: select('mic_device', 'Default'), cable: select('cable_device', 'CABLE Input') };
     call('audio_devices').then((d) => {
       const fill = (el, names, field, first) => el.replaceChildren(
         ...(first ? [h('option', { value: '', selected: !s[field] }, first)] : []),
         ...names.map((n) => h('option', { value: n, selected: s[field] && n.includes(s[field]) }, n)));
-      fill(devices.mic, d.inputs.filter((n) => !/cable/i.test(n)), 'mic_device', 'За замовчуванням');
+      fill(devices.mic, d.inputs.filter((n) => !/cable/i.test(n)), 'mic_device', 'Default');
       fill(devices.cable, d.outputs.filter((n) => /cable/i.test(n)), 'cable_device');
-      if (!devices.cable.options.length) devices.cable.append(h('option', { value: s.cable_device }, 'VB-Cable не знайдено'));
+      if (!devices.cable.options.length) devices.cable.append(h('option', { value: s.cable_device }, 'VB-Cable not found'));
     }).catch(console.error);
     const keyInput = h('input', { type: 'password', placeholder: 'sk-ant-…', autocomplete: 'off' });
     if (ui.auth === undefined) loadAuth();
@@ -1043,45 +1170,75 @@ const views = {
     return [
       header(),
       h('div.scroll', { style: 'gap:12px' },
-        section('Гарячі клавіші', 'Натисни на поле й набери нову комбінацію.',
-          h('div.row', {}, h('label.col.grow', {}, 'Активувати вікно', hotkey('toggle_hotkey')),
-            h('label.col.grow', {}, 'Задача з буфера', hotkey('quick_hotkey')),
-            h('label.col.grow', {}, 'Пауза на мітингу (тримати)', hotkey('pause_hotkey')))),
-        section('Вікна', 'Задачі на сьогодні й субтитри мітингу висять поверх усього, напівпрозорі, і мишка проходить крізь них. ' +
-          'Це вікно керування змінює розмір перетягуванням країв.',
-          h('label.col', {}, 'Непрозорість вікон задач і мітингу', slider('opacity', '--opacity')),
+        section('Hotkeys', 'Click a field and press the new combination.',
+          h('div.row', {}, h('label.col.grow', {}, 'Activate window', hotkey('toggle_hotkey')),
+            h('label.col.grow', {}, 'Task from clipboard', hotkey('quick_hotkey')),
+            h('label.col.grow', {}, 'Meeting pause (hold)', hotkey('pause_hotkey')),
+            h('label.col.grow', {}, 'Voice command (hold)', hotkey('voice_hotkey')))),
+        section('Voice', 'Speech recognition runs on this PC (about 1.6 GB of video memory while on). Replies are spoken in English.',
+          h('label.row', {}, h('input', { type: 'checkbox', checked: s.voice, onchange: (e) => { s.voice = e.target.checked; save(); } }),
+            `Voice commands: hold ${hotkeyLabel(s.voice_hotkey)} and speak`),
+          h('label.row', {}, h('input', { type: 'checkbox', checked: s.wake_word, disabled: !s.voice, onchange: (e) => { s.wake_word = e.target.checked; save(); } }),
+            'Also listen for “Jarvis, …” all the time (uses the microphone continuously)'),
+          s.voice && h(`span.note${ui.snap.voice.error ? '.bad-text' : '.dim'}`, {}, ui.snap.voice.note || 'Starting…')),
+        section('Automation', 'Tasks follow Claude Code work by themselves: a ticket worked on becomes a task in progress, ' +
+          'and folders named like a project are linked to it.',
+          h('div.row', {},
+            h('label.col', {}, 'Write the report every day at', h('input', {
+              value: s.report_time, placeholder: 'e.g. 18:30, empty: never', style: 'width:180px',
+              onchange: (e) => { s.report_time = e.target.value.trim(); save(); },
+            })),
+            h('span.grow'),
+            h('button.ghost', { onclick: act(async () => { await call('update_work_items'); toast('Work items updated', true); }) }, 'Update work items now'))),
+        section('Calendar', 'Private iCal links, one per line. Google: calendar settings → “Secret address in iCal format”. ' +
+          'Outlook: Settings → Calendar → Shared calendars → Publish → ICS. A spoken heads-up comes 5 minutes before each event.',
+          h('textarea', { value: s.calendar_urls, rows: 2, placeholder: 'https://calendar.google.com/calendar/ical/…/basic.ics',
+            onchange: (e) => { s.calendar_urls = e.target.value; save(); } })),
+        section('claude.ai chats', 'Chats on claude.ai (browser and desktop app) are read from the data export: ' +
+          'claude.ai → Settings → Privacy → Export data sends a link to a data-….zip. The newest one in the folder below is used.',
+          h('label.col', {}, 'Folder with the export', h('input', { value: s.chats_dir, placeholder: 'Downloads',
+            onchange: (e) => { s.chats_dir = e.target.value.trim(); save(); } })),
+          (() => { const el = h('span.dim.note', {}, 'Looking…'); call('chats_status').then((t) => (el.textContent = t)).catch(() => {}); return el; })(),
+          h('label.row', {}, h('input', { type: 'checkbox', checked: s.chats_export_weekly, onchange: (e) => { s.chats_export_weekly = e.target.checked; save(); } }),
+            'Every week, have Claude Code request and download a new export in Chrome'),
+          h('div.row', {}, h('span.grow'),
+            h('button.ghost', { onclick: act(async () => { await call('request_chats_export'); toast('Claude Code is requesting the export in Chrome. It takes about 15 minutes.', true); }) },
+              'Request an export now'))),
+        section('Windows', 'Today’s tasks and the meeting subtitles stay on top of everything, semi-transparent, and the mouse passes through them. ' +
+          'Resize this control window by dragging its edges.',
+          h('label.col', {}, 'Opacity of the task and meeting windows', slider('opacity', '--opacity')),
           h('div.row', {},
             h(`button${ui.layout ? '.primary' : ''}`, { onclick: () => call('set_layout', { on: !ui.layout }).catch(console.error) },
-              ui.layout ? 'Готово' : 'Змінити розмір і місце вікон задач і мітингу'),
-            ui.layout && h('span.dim.grow', {}, 'Тягни вікна мишкою, краї змінюють розмір.')),
+              ui.layout ? 'Done' : 'Resize and move the task and meeting windows'),
+            ui.layout && h('span.dim.grow', {}, 'Drag the windows with the mouse; the edges resize them.')),
           h('label.row', {}, h('input', { type: 'checkbox', checked: s.show_in_capture,
             onchange: (e) => { s.show_in_capture = e.target.checked; save(); } }),
-            'Показувати вікна Sidekick під час демонстрації екрана')),
-        section('Запуск і робочі програми', '«Почати роботу» відкриває ці програми, «Завершити роботу» закриває.',
+            'Show Sidekick windows when sharing the screen')),
+        section('Startup and work apps', '“Start work” opens these apps, “Finish work” closes them.',
           workAppsSettings(s, save)),
-        section('Мітинги', 'Субтитри EN → UA і режим паузи UA → EN.',
-          h('label.col', {}, 'Папка з моделями',
+        section('Meetings', 'EN → UA subtitles and UA → EN pause mode.',
+          h('label.col', {}, 'Models folder',
             h('input', { value: s.models_dir, placeholder: ui.snap.meeting.default_models_dir,
               onchange: (e) => { s.models_dir = e.target.value; save(); } }),
-            h('span.dim', {}, 'Потрібні ggml-large-v3-turbo.bin, ggml-silero-v6.2.0.bin і папки opus-mt-tc-big-en-zle, opus-mt-tc-big-zle-en.')),
-          h('div.row', {}, h('label.col.grow', {}, 'Мікрофон', devices.mic), h('label.col.grow', {}, 'Віртуальний кабель', devices.cable)),
+            h('span.dim', {}, 'Needs ggml-large-v3-turbo.bin, ggml-silero-v6.2.0.bin and the folders opus-mt-tc-big-en-zle, opus-mt-tc-big-zle-en.')),
+          h('div.row', {}, h('label.col.grow', {}, 'Microphone', devices.mic), h('label.col.grow', {}, 'Virtual cable', devices.cable)),
           h(ui.snap.meeting.gate.on ? 'span.dim' : 'span.bad', {}, ui.snap.meeting.gate.on
-            ? `Звук іде: ${ui.snap.meeting.gate.note}. У програмі для дзвінків вибери мікрофон «CABLE Output».`
+            ? `Audio goes ${ui.snap.meeting.gate.note}. In your call app, choose “CABLE Output” as the microphone.`
             : ui.snap.meeting.gate.note)),
-        section('Claude', 'Складає записи денного звіту.',
+        section('Claude', 'Writes the daily report entries.',
           claudeLogin(),
-          h('div.col', {}, h('label', {}, 'Або ключ Claude API (зберігається у сховищі облікових даних Windows)'),
+          h('div.col', {}, h('label', {}, 'Or a Claude API key (kept in Windows Credential Manager)'),
             h('div.row', {}, keyInput, h('button', { onclick: act(async () => {
               await call('set_api_key', { key: keyInput.value });
-              toast(keyInput.value.trim() ? 'Ключ збережено' : 'Ключ видалено', true);
+              toast(keyInput.value.trim() ? 'Key saved' : 'Key removed', true);
               loadAuth();
-            }) }, 'Зберегти')))),
-        section('Папки Claude Code', 'До якого проєкту зараховується робота в папці. ✕: забути, тоді звіт спитає знову.',
+            }) }, 'Save')))),
+        section('Claude Code folders', 'Which project the work in each folder counts towards. ✕: forget it, and the report asks again.',
           folderLinks()),
-        section('Проєкти', 'Нові додаються під час створення задачі.',
+        section('Projects', 'New ones are added when you create a task.',
           h('div.col', { style: 'gap:2px' }, ui.snap.projects.map((p) => h('div.row', {}, h('span.grow.clip', {}, projectLabel(p.id)),
-            h('button.ghost', { onclick: act(() => call('archive_project', { id: p.id })) }, 'В архів')))))),
-      h('div.row', {}, h('span.grow'), h('button.ghost', { onclick: () => invoke('quit') }, 'Вийти з Sidekick')),
+            h('button.ghost', { onclick: act(() => call('archive_project', { id: p.id })) }, 'Archive')))))),
+      h('div.row', {}, h('span.grow'), h('button.ghost', { onclick: () => invoke('quit') }, 'Quit Sidekick')),
     ];
   },
 };
@@ -1134,6 +1291,24 @@ listen('said', ({ payload }) => {
     setTimeout(() => { if (ui.snap && showsSubtitles()) draw(); }, PAUSE_SHOWN_MS + 100);
   }
   if (ui.snap && showsSubtitles()) draw();
+});
+
+listen('assistant', ({ payload }) => {
+  if (!ui.snap) return;
+  const before = ui.snap.assistant;
+  if (payload.turns.length && (!before || before.turns.at(-1)?.text !== payload.turns.at(-1).text)) {
+    ui.turnSeenAt = Date.now();
+    // The card goes away by itself.
+    if (ROLE === 'tasks') setTimeout(() => ui.snap && draw(), CARD_SHOWN_MS + 100);
+  }
+  ui.snap.assistant = payload;
+  if (ROLE === 'tasks' || (CONTROL && ui.view === 'assistant')) draw();
+});
+
+listen('voice_status', ({ payload }) => {
+  if (!ui.snap) return;
+  ui.snap.voice = payload;
+  if (CONTROL && ['assistant', 'settings'].includes(ui.view) && !document.activeElement?.matches('input, textarea')) draw();
 });
 
 listen('meeting_status', ({ payload }) => {

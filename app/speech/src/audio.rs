@@ -42,22 +42,22 @@ pub fn capture(source: &Source, mut sink: impl FnMut(Vec<f32>) + Send + 'static)
             let rate = play(files, sink)?;
             return Ok(Capture { _stream: None, device: "test files".into(), rate });
         }
-        Source::Speakers => (host.default_output_device().ok_or("Немає пристрою виводу звуку")?, true),
-        Source::Mic(want) if want.is_empty() => (host.default_input_device().ok_or("Немає мікрофона")?, false),
+        Source::Speakers => (host.default_output_device().ok_or("No sound output device")?, true),
+        Source::Mic(want) if want.is_empty() => (host.default_input_device().ok_or("No microphone")?, false),
         Source::Mic(want) => {
             let needle = want.to_lowercase();
             let found = host.input_devices()?.find(|d| name(d).to_lowercase().contains(&needle));
-            (found.ok_or_else(|| format!("Немає мікрофона «{want}»"))?, false)
+            (found.ok_or_else(|| format!("No microphone named “{want}”"))?, false)
         }
     };
     let device_name = name(&device);
     if !loopback && device_name.to_lowercase().contains("cable") {
         // The call's side of the virtual cable: we would only hear ourselves.
-        return Err(format!("Мікрофон «{device_name}» це віртуальний кабель. Обери справжній мікрофон у налаштуваннях.").into());
+        return Err(format!("The microphone “{device_name}” is a virtual cable. Pick a real microphone in the settings.").into());
     }
     let supported = if loopback { device.default_output_config()? } else { device.default_input_config()? };
     if supported.sample_format() != SampleFormat::F32 {
-        return Err(format!("{device_name}: формат звуку {} не підтримується", supported.sample_format()).into());
+        return Err(format!("{device_name}: sound format {} is not supported", supported.sample_format()).into());
     }
     let config: StreamConfig = supported.into();
     let channels = config.channels as usize;

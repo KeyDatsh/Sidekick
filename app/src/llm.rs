@@ -126,7 +126,7 @@ fn body(messages: &[Value]) -> Value {
     })
 }
 
-fn call(auth: &Auth, body: &Value) -> Result<Value, String> {
+pub(crate) fn call(auth: &Auth, body: &Value) -> Result<Value, String> {
     let mut attempt = 1;
     loop {
         let request = match auth {
@@ -155,7 +155,7 @@ fn call(auth: &Auth, body: &Value) -> Result<Value, String> {
                     _ => return Err(api_error(auth, status, &reply)),
                 }
             }
-            Err(e) => (format!("Немає зв'язку з Claude API: {e}"), None),
+            Err(e) => (format!("Cannot reach the Claude API: {e}"), None),
         };
         // A long retry-after means a spend cap or a real outage: waiting here would look like a hang.
         let wait = wait.unwrap_or(1u64 << attempt);
@@ -170,7 +170,7 @@ fn call(auth: &Auth, body: &Value) -> Result<Value, String> {
 // A task from what the user wrote
 
 const TASK_SYSTEM: &str = "You turn notes a freelancer wrote about a piece of work into a task for their \
-to-do list. Write the title and description in the language of the notes (usually Ukrainian). The title: \
+to-do list. Write the title and description in English, even when the notes are in Ukrainian or another language. The title: \
 what to do, short, at most 80 characters, starting with a verb, no client or project name. The description: \
 plain text, a few short sentences or lines starting with '- ': the details needed to do the work, keeping \
 every link, name, number, date and requirement from the notes; no headings, no markdown, nothing invented. \
@@ -204,7 +204,7 @@ pub struct NewProject {
 pub fn task_draft(auth: &Auth, notes: &str, projects: &[(i64, String, String, Vec<String>)]) -> Result<TaskDraft, String> {
     let notes: String = notes.trim().chars().take(NOTES_CHARS).collect();
     if notes.is_empty() {
-        return Err("Напиши, що треба зробити".into());
+        return Err("Write what needs to be done".into());
     }
     let input = json!({
         "notes": notes,
@@ -248,8 +248,8 @@ pub fn task_draft(auth: &Auth, notes: &str, projects: &[(i64, String, String, Ve
 
 fn parse_task(reply: &Value, projects: &[(i64, String, String, Vec<String>)]) -> Result<TaskDraft, String> {
     match reply["stop_reason"].as_str() {
-        Some("refusal") => return Err("Claude відмовився складати цю задачу.".into()),
-        Some("max_tokens") => return Err("Відповідь Claude обірвалася, спробуй ще раз.".into()),
+        Some("refusal") => return Err("Claude declined to draft this task.".into()),
+        Some("max_tokens") => return Err("Claude's reply was cut off, try again.".into()),
         _ => {}
     }
     let text: String = reply["content"]
@@ -259,10 +259,10 @@ fn parse_task(reply: &Value, projects: &[(i64, String, String, Vec<String>)]) ->
         .filter(|b| b["type"] == "text")
         .filter_map(|b| b["text"].as_str())
         .collect();
-    let v: Value = serde_json::from_str(&text).map_err(|_| "Незрозуміла відповідь Claude, спробуй ще раз.".to_owned())?;
+    let v: Value = serde_json::from_str(&text).map_err(|_| "Claude's reply could not be read, try again.".to_owned())?;
     let title = v["title"].as_str().unwrap_or_default().trim().to_owned();
     if title.is_empty() {
-        return Err("Claude не склав заголовок, спробуй описати інакше.".into());
+        return Err("Claude wrote no title, try describing the task differently.".into());
     }
     let p = &v["project"];
     let field = |k: &str| p[k].as_str().unwrap_or_default().trim().to_owned();
@@ -285,17 +285,17 @@ fn parse_task(reply: &Value, projects: &[(i64, String, String, Vec<String>)]) ->
 
 fn api_error(auth: &Auth, status: u16, reply: &Value) -> String {
     match (status, auth) {
-        (401, Auth::ApiKey(_)) => "Claude API не прийняв ключ. Перевір його в налаштуваннях.".into(),
-        (401, Auth::Token(_)) => "Вхід у Claude закінчився. Увійди знову в налаштуваннях.".into(),
+        (401, Auth::ApiKey(_)) => "The Claude API rejected the key. Check it in Settings.".into(),
+        (401, Auth::Token(_)) => "The Claude sign-in has expired. Sign in again in Settings.".into(),
         (status, _) => api_error_status(status, reply),
     }
 }
 
 fn api_error_status(status: u16, reply: &Value) -> String {
     match status {
-        429 => "Claude API: забагато запитів або вичерпано ліміт витрат.".into(),
+        429 => "Claude API: too many requests, or the spend limit is reached.".into(),
         _ => format!(
-            "Claude API: помилка {status}. {}",
+            "Claude API: error {status}. {}",
             reply["error"]["message"].as_str().unwrap_or_default()
         ),
     }
@@ -303,8 +303,8 @@ fn api_error_status(status: u16, reply: &Value) -> String {
 
 fn parse(reply: &Value) -> Result<TaskMemos, String> {
     match reply["stop_reason"].as_str() {
-        Some("refusal") => return Err("Claude відмовився складати цей звіт.".into()),
-        Some("max_tokens") => return Err("Відповідь Claude обірвалася, спробуй ще раз.".into()),
+        Some("refusal") => return Err("Claude declined to write this report.".into()),
+        Some("max_tokens") => return Err("Claude's reply was cut off, try again.".into()),
         _ => {}
     }
     let text: String = reply["content"]
@@ -315,7 +315,7 @@ fn parse(reply: &Value) -> Result<TaskMemos, String> {
         .filter_map(|b| b["text"].as_str())
         .collect();
     let parsed: Value =
-        serde_json::from_str(&text).map_err(|_| "Незрозуміла відповідь Claude, спробуй ще раз.".to_owned())?;
+        serde_json::from_str(&text).map_err(|_| "Claude's reply could not be read, try again.".to_owned())?;
     let tasks = parsed["tasks"]
         .as_array()
         .into_iter()
@@ -382,9 +382,9 @@ mod tests {
     #[test]
     fn task_drafts_keep_only_projects_that_exist() {
         let projects = vec![(7, "Toyber".to_owned(), "revitalvision".to_owned(), vec![])];
-        let existing = r#"{"title":"Виправити меню","description":"- на iOS","project":{"kind":"existing","project_id":7,"client":"","name":""}}"#;
+        let existing = r#"{"title":"Fix the menu","description":"- on iOS","project":{"kind":"existing","project_id":7,"client":"","name":""}}"#;
         let d = parse_task(&task_reply(existing), &projects).unwrap();
-        assert_eq!((d.title.as_str(), d.body.as_str(), d.project, d.new_project), ("Виправити меню", "- на iOS", Some(7), None));
+        assert_eq!((d.title.as_str(), d.body.as_str(), d.project, d.new_project), ("Fix the menu", "- on iOS", Some(7), None));
 
         let guessed = r#"{"title":"T","description":"","project":{"kind":"existing","project_id":99,"client":"","name":""}}"#;
         assert_eq!(parse_task(&task_reply(guessed), &projects).unwrap().project, None);

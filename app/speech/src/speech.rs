@@ -20,6 +20,8 @@ pub const EN_UK: &str = "opus-mt-tc-big-en-zle";
 /// Pause mode, UK→EN.
 pub const UK_EN: &str = "opus-mt-tc-big-zle-en";
 pub const ALL: [&str; 4] = [WHISPER, VAD, EN_UK, UK_EN];
+/// Voice commands need no translation.
+pub const VOICE: [&str; 2] = [WHISPER, VAD];
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Lang {
@@ -33,12 +35,16 @@ pub struct Speech {
     state: WhisperState,
     vad: WhisperVadContext,
     vad_path: String,
-    en_uk: Translator<Tokenizer>,
-    uk_en: Translator<Tokenizer>,
+    /// Words to expect, as Whisper's initial prompt: names it would otherwise spell by ear.
+    pub vocab: String,
+    /// None in voice mode: commands are not translated.
+    en_uk: Option<Translator<Tokenizer>>,
+    uk_en: Option<Translator<Tokenizer>>,
 }
 
 impl Speech {
-    pub fn load(models: &Path) -> Res<Speech> {
+    /// `translate`: false for voice commands, which need only Whisper and the VAD.
+    pub fn load(models: &Path, translate: bool) -> Res<Speech> {
         let path = |f: &str| models.join(f).to_string_lossy().into_owned();
         let mut params = WhisperContextParameters::default();
         params.flash_attn(true);
@@ -59,14 +65,17 @@ impl Speech {
             state,
             vad,
             vad_path: path(VAD),
-            en_uk: translator(EN_UK)?,
-            uk_en: translator(UK_EN)?,
+            vocab: String::new(),
+            en_uk: if translate { Some(translator(EN_UK)?) } else { None },
+            uk_en: if translate { Some(translator(UK_EN)?) } else { None },
         };
         // The first calls on the GPU are slow: get them out of the way before the meeting starts.
         for _ in 0..2 {
             speech.recognise(&vec![0.0; RATE * 2], Lang::En)?;
-            speech.translate("Hello.", Lang::En)?;
-            speech.translate("Привіт.", Lang::Uk)?;
+            if translate {
+                speech.translate("Hello.", Lang::En)?;
+                speech.translate("Привіт.", Lang::Uk)?;
+            }
         }
         Ok(speech)
     }
@@ -80,10 +89,28 @@ impl Speech {
     /// Text in `lang`. For Ukrainian (pause mode) Silero first drops the silence around the
     /// phrase: the key is held before and after speaking, and Whisper invents words for silence.
     pub fn recognise(&mut self, audio: &[f32], lang: Lang) -> Res<String> {
+        Ok(self.run(audio, lang)?.0)
+    }
+
+    /// A voice command in English or Ukrainian. Recognised in both, keeping the more confident
+    /// reading: Whisper's own language guess is unreliable on short phrases (it takes English
+    /// for Russian), and a wrong guess gives a transliteration instead of the words.
+    pub fn command(&mut self, audio: &[f32]) -> Res<String> {
+        let (en, en_score) = self.run(audio, Lang::En)?;
+        let (uk, uk_score) = self.run(audio, Lang::Uk)?;
+        eprintln!("voice: en {en_score:.2} «{en}», uk {uk_score:.2} «{uk}»");
+        Ok(if en_score >= uk_score { en } else { uk })
+    }
+
+    /// The text and how sure Whisper was of it: the mean log probability of its tokens.
+    fn run(&mut self, audio: &[f32], lang: Lang) -> Res<(String, f32)> {
         let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         p.set_language(Some(if lang == Lang::En { "en" } else { "uk" }));
         p.set_no_timestamps(true);
         p.set_no_context(true);
+        if !self.vocab.is_empty() {
+            p.set_initial_prompt(&self.vocab);
+        }
         p.set_suppress_blank(true);
         // Drops "[Music]", "(laughs)" and the like.
         p.set_suppress_nst(true);
@@ -96,18 +123,33 @@ impl Speech {
         }
         self.state.full(p, audio)?;
         let mut text = String::new();
+        let (mut sum, mut n) = (0.0f32, 0);
         for segment in self.state.as_iter() {
             text.push_str(&segment.to_str_lossy()?);
+            for i in 0..segment.n_tokens() {
+                if let Some(token) = segment.get_token(i) {
+                    sum += token.token_probability().max(1e-6).ln();
+                    n += 1;
+                }
+            }
         }
-        Ok(clean(&text))
+        Ok((clean(&text), if n == 0 { f32::MIN } else { sum / n as f32 }))
     }
 
     /// `from`: the language of `text`; the result is in the other one.
     pub fn translate(&self, text: &str, from: Lang) -> Res<String> {
         let options = TranslationOptions::<String, String> { beam_size: 2, ..Default::default() };
+        let missing = || -> Box<dyn std::error::Error> { "translation models not loaded".into() };
         let out = match from {
-            Lang::En => self.en_uk.translate_batch_with_source_prefix(&[text], &[vec![">>ukr<<"]], &options, None)?,
-            Lang::Uk => self.uk_en.translate_batch(&[text], &options, None)?,
+            Lang::En => {
+                self.en_uk.as_ref().ok_or_else(missing)?.translate_batch_with_source_prefix(
+                    &[text],
+                    &[vec![">>ukr<<"]],
+                    &options,
+                    None,
+                )?
+            }
+            Lang::Uk => self.uk_en.as_ref().ok_or_else(missing)?.translate_batch(&[text], &options, None)?,
         };
         Ok(out.into_iter().next().map(|r| r.0).unwrap_or_default())
     }

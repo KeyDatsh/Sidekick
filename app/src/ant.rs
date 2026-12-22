@@ -109,21 +109,21 @@ pub fn start() -> Result<(Login, String), String> {
 
 /// Starts `ant auth login` and waits for its authorize link.
 fn spawn() -> Result<(Login, String), String> {
-    let windows = where_installed().ok_or("ant не встановлено ні у Windows, ні у WSL.")?;
+    let windows = where_installed().ok_or("ant is not installed in Windows or in WSL.")?;
     let mut child = command(windows, &["auth", "login", "--no-browser"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Не вдалося запустити ant: {e}"))?;
+        .map_err(|e| format!("Could not start ant: {e}"))?;
     let log = Arc::new(Mutex::new(String::new()));
     let (tx, rx) = mpsc::channel();
     collect(child.stdout.take().unwrap(), log.clone(), Some(tx.clone()));
     collect(child.stderr.take().unwrap(), log.clone(), Some(tx));
     let login = Login { child, log };
     let url = rx.recv_timeout(LINK_TIMEOUT).map_err(|_| match last_line(&login.log) {
-        line if line.is_empty() => "ant не видав посилання для входу.".to_owned(),
-        line => format!("ant не видав посилання для входу: {line}"),
+        line if line.is_empty() => "ant gave no sign-in link.".to_owned(),
+        line => format!("ant gave no sign-in link: {line}"),
     })?;
     Ok((login, url))
 }
@@ -133,17 +133,17 @@ impl Login {
     pub fn finish(mut self, code: &str) -> Result<String, String> {
         let code = code.trim();
         if code.is_empty() {
-            return Err("Встав код зі сторінки входу.".into());
+            return Err("Paste the code from the sign-in page.".into());
         }
-        let mut stdin = self.child.stdin.take().ok_or("Вхід уже завершено.")?;
-        writeln!(stdin, "{code}").map_err(|e| format!("ant не прийняв код: {e}"))?;
+        let mut stdin = self.child.stdin.take().ok_or("Sign-in is already finished.")?;
+        writeln!(stdin, "{code}").map_err(|e| format!("ant did not accept the code: {e}"))?;
         drop(stdin);
         let started = Instant::now();
         let status = loop {
             match self.child.try_wait() {
                 Ok(Some(status)) => break status,
                 Ok(None) if started.elapsed() < CODE_TIMEOUT => thread::sleep(Duration::from_millis(200)),
-                Ok(None) => return Err("ant не відповів на код.".into()),
+                Ok(None) => return Err("ant did not respond to the code.".into()),
                 Err(e) => return Err(e.to_string()),
             }
         };
@@ -152,12 +152,12 @@ impl Login {
         if !status.success() {
             let line = last_line(&self.log);
             if line.contains("invalid_grant") {
-                return Err("Код не підійшов. Натисни «Увійти» ще раз і встав новий код.".into());
+                return Err("The code did not work. Click “Sign in” again and paste a new code.".into());
             }
-            return Err(format!("Вхід не вдався: {}", line.trim_start_matches("Code:").trim()));
+            return Err(format!("Sign-in failed: {}", line.trim_start_matches("Code:").trim()));
         }
         let log = self.log.lock().unwrap_or_else(|e| e.into_inner());
-        let who = log.lines().find(|l| l.contains("Logged in")).unwrap_or("Вхід виконано.");
+        let who = log.lines().find(|l| l.contains("Logged in")).unwrap_or("Signed in.");
         Ok(who.trim().trim_start_matches('✓').trim().to_owned())
     }
 }

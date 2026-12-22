@@ -3,6 +3,7 @@
 //!
 //!   sidekick-speech --models <dir> [--mic <name>]
 //!   … [--mic-wav <file>] [--wav <file>…]      files instead of the microphone / the call, for tests
+//!   sidekick-speech --models <dir> --voice [--mic <name>]   voice commands, see voice.rs
 //!
 //! Subtitles: listens to the default output device (the other people in the call), cuts it into
 //! phrases with Silero VAD, recognises them with Whisper and translates EN→UK.
@@ -16,6 +17,7 @@
 mod audio;
 mod segmenter;
 mod speech;
+mod voice;
 
 use std::{
     error::Error,
@@ -34,7 +36,7 @@ type Res<T> = Result<T, Box<dyn Error>>;
 
 /// Without call audio for this long the output device is idle (WASAPI loopback sends nothing then):
 /// count the gap as silence, or the last phrase would never end.
-const IDLE: Duration = Duration::from_millis(150);
+pub(crate) const IDLE: Duration = Duration::from_millis(150);
 /// Microphone audio kept from before the key goes down: people start talking as they press it.
 const PREROLL: usize = RATE * 3 / 10;
 /// Shorter than this is an accidental tap.
@@ -56,7 +58,7 @@ enum Msg<'a> {
     Error { message: &'a str },
 }
 
-fn send(msg: Msg) {
+fn send(msg: impl Serialize) {
     let mut out = std::io::stdout().lock();
     // Nobody to tell if stdout is gone; the stdin watcher ends the process.
     let _ = serde_json::to_writer(&mut out, &msg);
@@ -67,8 +69,13 @@ fn send(msg: Msg) {
 enum Event {
     Call(Vec<f32>),
     Mic(Vec<f32>),
+    /// The pause key, or in voice mode the voice key.
     Down,
     Up,
+    /// Voice mode: listen for the wake word or stop.
+    Wake(bool),
+    /// Voice mode: names Whisper should expect (projects, clients).
+    Vocab(String),
 }
 
 /// whisper.cpp logs several lines per VAD call (ten a second): keep only warnings and errors.
@@ -90,16 +97,18 @@ struct Args {
     models: PathBuf,
     call: Source,
     mic: Source,
+    voice: bool,
 }
 
 fn args() -> Option<Args> {
-    let mut a = Args { models: PathBuf::new(), call: Source::Speakers, mic: Source::Mic(String::new()) };
+    let mut a = Args { models: PathBuf::new(), call: Source::Speakers, mic: Source::Mic(String::new()), voice: false };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
         match flag.as_str() {
             "--models" => a.models = it.next()?.into(),
             "--mic" => a.mic = Source::Mic(it.next()?),
             "--mic-wav" => a.mic = Source::Files(vec![it.next()?.into()]),
+            "--voice" => a.voice = true,
             "--wav" => a.call = Source::Files(it.by_ref().map(PathBuf::from).collect()),
             _ => return None,
         }
@@ -122,14 +131,18 @@ fn main() {
             let Ok(line) = line else { break };
             // A BOM shows up when a .NET or PowerShell client writes the first line.
             let _ = match line.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}') {
-                "pause_down" => commands.send(Event::Down),
-                "pause_up" => commands.send(Event::Up),
+                "pause_down" | "listen_down" => commands.send(Event::Down),
+                "pause_up" | "listen_up" => commands.send(Event::Up),
+                "wake_on" => commands.send(Event::Wake(true)),
+                "wake_off" => commands.send(Event::Wake(false)),
+                other if other.starts_with("vocab ") => commands.send(Event::Vocab(other["vocab ".len()..].to_owned())),
                 other => Ok(eprintln!("unknown command: {other}")),
             };
         }
         std::process::exit(0);
     });
-    if let Err(e) = run(&args, tx, rx) {
+    let result = if args.voice { voice::run(&args.models, &args.mic, tx, rx) } else { run(&args, tx, rx) };
+    if let Err(e) = result {
         eprintln!("{e}");
         send(Msg::Error { message: &e.to_string() });
         std::process::exit(1);
@@ -147,9 +160,9 @@ fn run(args: &Args, tx: Sender<Event>, rx: mpsc::Receiver<Event>) -> Res<()> {
     send(Msg::Loading);
     let missing: Vec<&str> = speech::ALL.into_iter().filter(|f| !args.models.join(f).exists()).collect();
     if !missing.is_empty() {
-        return Err(format!("У папці {} немає: {}", args.models.display(), missing.join(", ")).into());
+        return Err(format!("Missing in {}: {}", args.models.display(), missing.join(", ")).into());
     }
-    let mut speech = Speech::load(&args.models)?;
+    let mut speech = Speech::load(&args.models, true)?;
     let call = open(&args.call, &tx, Event::Call)?;
     let mic = open(&args.mic, &tx, Event::Mic);
     drop(tx);
@@ -179,7 +192,7 @@ fn run(args: &Args, tx: Sender<Event>, rx: mpsc::Receiver<Event>) -> Res<()> {
         match rx.recv_timeout(IDLE) {
             Ok(e) => events.push(e),
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return Err("Звук пропав: пристрій вимкнено?".into()),
+            Err(RecvTimeoutError::Disconnected) => return Err("The sound stopped: was the device turned off?".into()),
         }
         events.extend(rx.try_iter());
         let mut said = vec![];
@@ -198,6 +211,7 @@ fn run(args: &Args, tx: Sender<Event>, rx: mpsc::Receiver<Event>) -> Res<()> {
                 }
                 Event::Down => pause.down(at_ms()),
                 Event::Up => said.extend(pause.up()),
+                Event::Wake(_) | Event::Vocab(_) => {}
             }
         }
         if last_call.elapsed() >= IDLE {
