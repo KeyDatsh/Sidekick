@@ -319,6 +319,9 @@ function paintHome() {
   const asked = last?.me ? last : turns.at(-2)?.me ? turns.at(-2) : null;
   const reply = last && !last.me ? last : null;
   const parts = [];
+  // The start protocol gives way as soon as the assistant does something (a protocol, a request):
+  // otherwise its reply would never show.
+  if (ui.view === 'start' && state !== 'idle' && state !== 'alert') ui.view = 'deck';
   if (ui.view === 'start') {
     parts.push(startProtocol());
   } else if (state === 'authorize') {
