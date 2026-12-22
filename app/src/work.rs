@@ -40,6 +40,8 @@ pub struct Folder {
     pub active_minutes: i64,
     /// Tickets worked on in this folder, in the order they first came up.
     pub tickets: Vec<Ticket>,
+    /// The last Claude Code event that day.
+    pub last_active: Option<DateTime<Utc>>,
 }
 
 #[derive(Serialize, Debug, Clone, Default, PartialEq)]
@@ -150,6 +152,7 @@ pub fn day(day: NaiveDate, repos: &[String]) -> Vec<Folder> {
         .filter_map(|(mut folder, mut times)| {
             times.sort();
             folder.active_minutes = active_minutes(&times);
+            folder.last_active = times.last().copied();
             folder.commits = commits(&folder.path, day);
             let mut by_ticket = ticket_times.remove(&key(&folder.path)).unwrap_or_default();
             for c in &folder.commits {

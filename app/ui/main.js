@@ -4,12 +4,12 @@
 
 const { invoke } = window.__TAURI__.core;
 const { listen, emit } = window.__TAURI__.event;
-// Which window this page is in: 'tasks' (today's tasks, see-through), 'control' (everything else),
+// Which window this page is in: 'tasks' (today's tasks, see-through), 'control' (the Command Deck, deck.js),
 // 'meeting' (subtitles, see-through). See window.rs.
 const ROLE = window.__TAURI__.window.getCurrentWindow().label;
 const CONTROL = ROLE === 'control';
 
-const ui = { active: false, view: 'tasks', day: null, reportDay: null, editing: null, draft: null, snap: null };
+const ui = { active: false, view: 'deck', day: null, reportDay: null, editing: null, draft: null, snap: null };
 // Subtitles arrive as events between refreshes; the snapshot brings back the saved ones after a reload.
 const meeting = { status: { running: false, note: '', error: false }, lines: [], partial: null };
 // Pause mode: `held` while the key is down, `partial` meanwhile, `last` the finished phrase.
@@ -141,6 +141,9 @@ async function refresh() {
       ui.active = true;
       // Active at the first load means a fresh launch: the start screen, unless a hotkey needs fixing.
       ui.view = snap.hotkeys_ok ? 'start' : 'settings';
+      // The deck was shown before this page listened for it: start what showing it starts.
+      deckPolling(true);
+      setTimeout(deckBoot);
     }
     return refresh();
   }
@@ -153,8 +156,13 @@ function draw() {
   if (reorder?.started) return; // the drop refreshes
   document.body.className = `${ROLE}${ui.layout ? ' layout' : ''}`;
   document.documentElement.style.setProperty('--opacity', ui.snap.settings.opacity / 100);
-  const view = CONTROL ? views[ui.view] : ROLE === 'tasks' ? tasksOverlay : meetingOverlay;
-  root.replaceChildren(...view().filter(Boolean), ...[moveMenu()].filter(Boolean));
+  if (CONTROL) {
+    drawDeck(HOME_VIEWS.includes(ui.view) ? null : views[ui.view]());
+    deck.shell.input.toggleAttribute('data-focus', HOME_VIEWS.includes(ui.view) && !ui.snap.assistant.confirm);
+  } else {
+    const view = ROLE === 'tasks' ? tasksOverlay : meetingOverlay;
+    root.replaceChildren(...view().filter(Boolean), ...[moveMenu()].filter(Boolean));
+  }
   const opened = root.querySelector('.menu button');
   if (opened && !root.querySelector('.menu').contains(document.activeElement)) opened.focus();
   for (const el of root.querySelectorAll('.subs')) el.scrollTop = el.scrollHeight;
@@ -180,19 +188,10 @@ function go(view) {
   refresh().catch(console.error);
 }
 
-// While active the window moves when dragged by any empty spot. Not by controls, anything clickable,
-// text worth selecting, or a scrollbar. Its edges resize it (Windows does that).
-const NOT_DRAGGABLE = 'button, input, textarea, select, option, a, label, [contenteditable], .subs, .task, .menu';
-function draggable(target, e) {
-  if (target.closest(NOT_DRAGGABLE)) return false;
-  for (let el = target; el && el !== root.parentElement; el = el.parentElement) {
-    if (el.onclick || el.onmousedown || el.ondblclick) return false;
-  }
-  // A click on a scrollbar lands on the scrolling element, outside its client area.
-  return e.offsetX <= target.clientWidth && e.offsetY <= target.clientHeight;
-}
+// The see-through windows move by dragging anywhere, in layout mode.
 root.addEventListener('mousedown', (e) => {
-  if (e.button !== 0 || e.detail > 1 || (CONTROL ? !draggable(e.target, e) : !ui.layout)) return;
+  // The deck fills its monitor: nothing to drag.
+  if (CONTROL || e.button !== 0 || e.detail > 1 || !ui.layout) return;
   e.preventDefault();
   window.__TAURI__.window.getCurrentWindow().startDragging().catch(console.error);
 });
@@ -240,17 +239,9 @@ function drag(el) {
   return el;
 }
 
+// The deck's top bar has the navigation (deck.js): views no longer draw their own.
 function header() {
-  const tab = (view, text) => h(`button.ghost${ui.view === view ? '.on' : ''}`, { onclick: () => go(view) }, text);
-  const running = meeting.status.running;
-  return h('div.row.tabs', {}, tab('tasks', 'Tasks'), tab('report', 'Report'), tab('assistant', 'Assistant'), tab('notes', 'Notes'), h('span.grow'),
-    h(`button.meet${ui.view === 'meeting' ? '.on' : ''}${running ? '.live' : ''}`,
-      { onclick: () => go('meeting'), title: running ? 'Meeting on' : 'Subtitles and pause for calls' },
-      icon('mic'), running ? 'Meeting on' : 'Meeting'),
-    h('span.divider'),
-    h(`button.ghost.icon${ui.view === 'settings' ? '.on' : ''}`,
-      { onclick: () => go('settings'), ariaLabel: 'Settings', title: 'Settings' }, icon('gear', 15)),
-    h('button.ghost', { onclick: () => invoke('deactivate'), title: 'Hide (Esc)' }, 'Esc'));
+  return null;
 }
 
 // Subtitle lines, newest at the bottom; the unfinished phrase in grey.
@@ -843,32 +834,6 @@ const views = {
     }, remove);
   },
 
-  // Shown on launch: open the work apps and go on, just go on, or quit.
-  start() {
-    const apps = ui.snap.settings.work_apps;
-    const next = () => { ui.day = ui.snap.today; go('tasks'); };
-    const hour = new Date().getHours();
-    const startWork = async () => {
-      if (!apps.length) {
-        toast('Add work apps first', true);
-        return go('settings');
-      }
-      await work('start_work', 'Opening…');
-      next();
-    };
-    return [
-      h('div.start', {},
-        h('img.logo', { src: 'icon.png', alt: '' }),
-        h('h1', {}, hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'),
-        h('span.muted', {}, dayLong(ui.snap.today)),
-        h('button.primary.big', { onclick: startWork, disabled: !!ui.work, 'data-focus': '' },
-          ui.work ? 'Opening…' : '▶ Start work'),
-        h('span.dim', {}, apps.length ? `Opens: ${apps.map((a) => a.name).join(', ')}` : 'Work apps are added in Settings.'),
-        h('button.big', { onclick: next, disabled: !!ui.work }, 'Continue'),
-        h('button.ghost.big', { onclick: () => invoke('quit') }, 'Close Sidekick')),
-    ];
-  },
-
   report() {
     const day = ui.reportDay ?? ui.snap.today;
     const body = h('div.scroll', {}, h('span.muted', {}, 'Loading…'));
@@ -1011,17 +976,8 @@ const views = {
     ];
   },
 
-  assistant() {
-    const input = h('textarea', {
-      value: ui.askDraft || '',
-      rows: 2,
-      'data-focus': '',
-      placeholder: 'Ask or tell: “what did I do yesterday?”, “add a task for tomorrow…”, “find…”. Enter sends.',
-      oninput: (e) => (ui.askDraft = e.target.value),
-      onkeydown: (e) => {
-        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); askAssistant(input.value); }
-      },
-    });
+  // The whole conversation; requests are typed into the deck's command line.
+  transcript() {
     const a = ui.snap.assistant;
     const v = ui.snap.voice;
     const s = ui.snap.settings;
@@ -1038,14 +994,10 @@ const views = {
       a.listening != null && listeningLine(a.listening));
     requestAnimationFrame(() => (log.scrollTop = log.scrollHeight));
     return [
-      header(),
+      h('div.row', {}, h('h1.grow', {}, 'Transcript'),
+        h('button.ghost', { onclick: () => invoke('new_conversation'), disabled: a.busy }, 'New conversation')),
       log,
-      input,
-      h('div.row', {},
-        h('button.ghost', { onclick: () => invoke('new_conversation'), disabled: a.busy }, 'New conversation'),
-        h('button.ghost', { onclick: () => invoke('stop_speaking'), title: 'Stop speaking' }, '■ Quiet'),
-        h(`span.grow.clip${v.error ? '.bad-text' : '.dim'}`, { title: voiceNote }, voiceNote),
-        h('button.primary', { onclick: () => askAssistant(input.value) }, a.busy ? 'Working…' : 'Send')),
+      h('div.row', {}, h(`span.grow.clip${v.error ? '.bad-text' : '.dim'}`, { title: voiceNote }, voiceNote)),
     ];
   },
   notes() {
@@ -1263,16 +1215,15 @@ const views = {
   },
 };
 
+// Esc closes a form back to its list; anywhere else it hides the deck, which opens at home next time.
 function escape() {
   if (closeMoveMenu()) return;
-  if (ui.view === 'start') ui.view = 'tasks'; // the start screen is only for the launch
-  if (['quick', 'edit', 'settings', 'ai'].includes(ui.view)) {
-    // The clipboard form was opened by its hotkey from another app: Esc goes back there.
-    const wasQuick = ui.view === 'quick' && ui.draft?.from !== 'ai';
+  if (ui.view === 'start') ui.view = 'deck'; // the start protocol is only for the launch
+  if (['edit', 'ai'].includes(ui.view) || (ui.view === 'quick' && ui.draft?.from === 'ai')) {
     ui.draft = null;
-    go('tasks');
-    if (!wasQuick) return;
+    return go('tasks');
   }
+  if (ui.view === 'quick') ui.draft = null;
   invoke('deactivate').catch(console.error);
 }
 
@@ -1316,29 +1267,48 @@ listen('said', ({ payload }) => {
 listen('assistant', ({ payload }) => {
   if (!ui.snap) return;
   const before = ui.snap.assistant;
-  if (payload.turns.length && (!before || before.turns.at(-1)?.text !== payload.turns.at(-1).text)) {
+  const last = payload.turns.at(-1);
+  if (payload.turns.length && (!before || before.turns.at(-1)?.text !== last.text)) {
     ui.turnSeenAt = Date.now();
+    if (last.error) deck.errorAt = Date.now();
     // The card goes away by itself.
     if (ROLE === 'tasks') setTimeout(() => ui.snap && draw(), CARD_SHOWN_MS + 100);
   }
   ui.snap.assistant = payload;
-  if (ROLE === 'tasks' || (CONTROL && ui.view === 'assistant')) draw();
+  if (ROLE === 'tasks') draw();
+  if (CONTROL && deck.shell) {
+    if (ui.view === 'transcript') draw();
+    else {
+      if (HOME_VIEWS.includes(ui.view)) paintHome();
+      paintActivity();
+      paintCore();
+      // A question to answer takes the keyboard.
+      const yes = payload.confirm && ui.active && deck.shell.home.querySelector('[data-focus]');
+      if (yes) yes.focus();
+    }
+  }
 });
 
 listen('voice_status', ({ payload }) => {
   if (!ui.snap) return;
   ui.snap.voice = payload;
-  if (CONTROL && ['assistant', 'settings'].includes(ui.view) && !document.activeElement?.matches('input, textarea')) draw();
+  if (CONTROL && deck.shell) paintStatus();
+  if (CONTROL && ['transcript', 'settings'].includes(ui.view) && !document.activeElement?.matches('input, textarea')) draw();
 });
 
 listen('meeting_status', ({ payload }) => {
   meeting.status = payload;
   if (!payload.running) meeting.partial = null;
+  if (CONTROL && deck.shell && ui.snap) { paintNav(); paintStatus(); }
   if (ui.snap && showsSubtitles()) draw();
 });
 
 listen('active', async ({ payload }) => {
   ui.active = payload.active;
+  if (CONTROL) {
+    deckPolling(payload.active);
+    if (payload.active) deckBoot();
+  }
   if (payload.active && payload.view === 'quick') {
     const draft = await call('clipboard_draft').catch(() => ({ title: '', body: '' }));
     await refresh().catch(console.error);
@@ -1348,10 +1318,12 @@ listen('active', async ({ payload }) => {
     return draw();
   }
   if (payload.view) ui.view = payload.view;
-  else if (payload.active && !ui.editing && !['quick', 'start'].includes(ui.view)) {
+  else if (payload.active && !['quick', 'start', 'edit', 'ai'].includes(ui.view)) {
+    // Summoned: the deck opens at home, or on today's missions while the day is not planned yet.
     ui.reportDay = null;
     ui.reportStep = 1;
-    if (ui.snap && ui.snap.plan_due) { ui.view = 'tasks'; ui.day = ui.snap.today; }
+    ui.view = ui.snap && ui.snap.plan_due ? 'tasks' : 'deck';
+    ui.day = ui.snap ? ui.snap.today : ui.day;
   }
   refresh().catch(console.error);
 });

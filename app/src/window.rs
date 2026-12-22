@@ -1,7 +1,7 @@
 //! Three windows, each with its own place and size, saved as `win.<label>` = "x,y,width,height":
 //! - `tasks`: today's tasks, always shown, see-through and click-through;
-//! - `control`: tasks, report, settings. Shown by the hotkey, takes the keyboard, opaque; Esc hides it.
-//!   Moved by any empty spot, resized by its edges;
+//! - `control`: the Command Deck, with tasks, report, settings. Shown by the hotkey over the whole
+//!   monitor the mouse is on, takes the keyboard; Esc hides it;
 //! - `meeting`: subtitles and the pause card, see-through and click-through, shown while its page asks
 //!   (a meeting runs or a pause phrase is on screen).
 //!
@@ -72,7 +72,7 @@ pub fn create(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
             .title("Sidekick")
             .decorations(false)
-            .resizable(label == CONTROL)
+            .resizable(false)
             .maximizable(false)
             .shadow(false)
             .skip_taskbar(true)
@@ -102,8 +102,8 @@ pub fn create(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         }
         let (handle, w) = (app.clone(), window.clone());
         window.on_window_event(move |event| {
-            // The see-through windows move only in layout mode, and the control window only when the user moves it.
-            if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) && w.is_visible().unwrap_or(false) {
+            // The see-through windows move only in layout mode; the deck always fills its monitor.
+            if w.label() != CONTROL && matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) && w.is_visible().unwrap_or(false) {
                 save_rect(&handle, &w);
             }
         });
@@ -220,6 +220,10 @@ pub fn set_active(app: &AppHandle, active: bool, view: Option<&str>) {
             let previous = unsafe { GetForegroundWindow() };
             state.window.previous.store(previous.0 as isize, Relaxed);
         }
+        // Hidden until now (also at launch, when it was marked active early).
+        if !window.is_visible().unwrap_or(false) {
+            fill_monitor(app, &window);
+        }
         let _ = window.set_focusable(true);
         let _ = window.show();
         let _ = window.set_focus();
@@ -236,6 +240,20 @@ pub fn set_active(app: &AppHandle, active: bool, view: Option<&str>) {
         set_layout(app, false);
     }
     let _ = app.emit_to(CONTROL, "active", serde_json::json!({ "active": active, "view": view }));
+}
+
+/// The deck covers the work area (all but the taskbar) of the monitor the mouse is on.
+fn fill_monitor(app: &AppHandle, window: &WebviewWindow) {
+    let monitor = app
+        .cursor_position()
+        .ok()
+        .and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten())
+        .or_else(|| window.primary_monitor().ok().flatten());
+    if let Some(m) = monitor {
+        let area = m.work_area();
+        let _ = window.set_position(area.position);
+        let _ = window.set_size(area.size);
+    }
 }
 
 /// Layout mode: the see-through windows take the mouse, can be moved and resized, and the meeting

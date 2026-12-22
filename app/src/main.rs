@@ -6,6 +6,7 @@ mod apps;
 mod calendar;
 mod chats;
 mod db;
+mod deck;
 mod gate;
 mod guard;
 mod jobs;
@@ -554,6 +555,12 @@ fn calendar_day(app: State<App>, day: String) -> Cmd<Vec<calendar::Event>> {
     calendar::events(&app, date)
 }
 
+/// Live readings for the Command Deck. `(async)`: it may wait on nvidia-smi or read the sessions.
+#[tauri::command(async)]
+fn deck_status() -> deck::Status {
+    deck::status()
+}
+
 /// Runs the work automation now rather than at its next turn. `(async)`: it reads the sessions.
 #[tauri::command(async)]
 fn update_work_items(app: State<App>) -> Cmd<()> {
@@ -883,7 +890,7 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             snapshot, plan_seen, add_project, archive_project, add_task, update_task, move_task, set_done,
-            set_started, reorder_tasks, delete_task, open_apps, start_work, finish_work, clipboard_draft, copy_text, report, assign_folder, folder_links, forget_folder, generate_report, ai_task, save_task_memo, ask_assistant, new_conversation, stop_speaking, answer_assistant, test_voice, add_note, delete_note, cancel_reminder, chats_status, request_chats_export, calendar_day, update_work_items,
+            set_started, reorder_tasks, delete_task, open_apps, start_work, finish_work, clipboard_draft, copy_text, report, assign_folder, folder_links, forget_folder, generate_report, ai_task, save_task_memo, ask_assistant, new_conversation, stop_speaking, answer_assistant, test_voice, add_note, delete_note, cancel_reminder, chats_status, request_chats_export, calendar_day, update_work_items, deck_status,
             claude_auth_source, start_claude_login, finish_claude_login, cancel_claude_login, set_api_key, save_settings, start_meeting, stop_meeting, audio_devices, deactivate, set_layout, meeting_window, quit
         ])
         .setup(|app| {

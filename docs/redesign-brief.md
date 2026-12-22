@@ -109,6 +109,40 @@ The app is Tauri v2 with a plain-JS UI (`ui/main.js`, `ui/style.css`). The backe
 - **Performance:** CSS/SVG animations only, no heavy WebGL. The GPU is busy with Whisper.
 - **Kept state:** the backend already emits the state the UI needs (`assistant`, `voice_status`, `subtitle`, `said`, `changed` events).
 
+## Progress
+
+**Stage 1 — Core and Deck: done (2026-12-22).** The control window is now the Command Deck.
+- **Window.** Full-screen on the work area of the monitor the mouse is on. Summoned by the hotkey, gone on Esc. It plays a short boot animation each time.
+- **Top bar.** Modules: Deck (home), Missions, Debrief, Memory, Transcript, Meeting, Config. Clock and date.
+- **Left column.**
+  - Missions: today's tasks; check them off in place.
+  - Timeline: the 24-hour calendar bar with countdowns.
+  - Memory: the next reminders and the latest notes.
+- **Centre.** The Core, with six states:
+  - idle;
+  - listening;
+  - thinking, with live steps;
+  - speaking, timed from the Piper WAV;
+  - authorize, amber, with the script shown and Yes/No buttons;
+  - alert, after a failed reply.
+
+  Under the Core: the last exchange in English with Ukrainian beneath, or the greeting and briefing. At launch, the start-work protocol.
+- **Right column.**
+  - Operations: today's Claude Code folders, with their last request, time worked and "active now".
+  - Systems: CPU, RAM, GPU and VRAM via `nvidia-smi`; the voice and meeting state.
+  - Activity log: the assistant's steps. A step the user declined reads "Cancelled (you said no)".
+- **Command line** at the bottom, with Quiet, New and Esc.
+- **Older views.** They open as modules in the centre, restyled to the HUD.
+- **Code.**
+  - `ui/deck.js`;
+  - the deck section of `ui/style.css`;
+  - `src/deck.rs` (`deck_status`);
+  - `tts::speaking()`;
+  - `work::Folder::last_active`.
+- **Fonts.** Rajdhani and JetBrains Mono are bundled in `ui/fonts` (SIL OFL).
+
+Next: stage 2, the Ambient HUD (merge the tasks and meeting windows into pods), then protocols, then sound cues and a mic-reactive Core.
+
 ## Open design questions
 
 1. **Deck size.** Should the Deck cover the whole screen, or float as a large centred panel over a blurred desktop?

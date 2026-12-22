@@ -10,8 +10,9 @@ use std::{
     os::windows::process::CommandExt,
     path::PathBuf,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    time::{Duration, SystemTime, UNIX_EPOCH},
     sync::{
-        atomic::{AtomicU8, Ordering::Relaxed},
+        atomic::{AtomicU64, AtomicU8, Ordering::Relaxed},
         mpsc::{channel, Receiver, Sender},
         Mutex, OnceLock,
     },
@@ -40,6 +41,28 @@ enum Job {
 static VOICE: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
 /// How strong the machine effect is, 0 to 100.
 static EFFECT: AtomicU8 = AtomicU8::new(40);
+/// Until when the voice is speaking, in milliseconds since 1970: 0 when quiet.
+static SPEAKING_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Whether a reply is being spoken now, for the Core on the deck.
+pub fn speaking() -> bool {
+    now_ms() < SPEAKING_UNTIL.load(Relaxed)
+}
+
+fn speaking_for(d: Duration) {
+    SPEAKING_UNTIL.store(now_ms() + d.as_millis() as u64, Relaxed);
+}
+
+/// How long a 16-bit PCM WAV file plays.
+fn wav_duration(path: &std::path::Path) -> Option<Duration> {
+    let bytes = std::fs::read(path).ok()?;
+    let (rate, channels, data) = wav_layout(&bytes)?;
+    Some(Duration::from_secs_f64(data.len() as f64 / (2.0 * rate as f64 * channels.max(1) as f64)))
+}
 
 fn sender() -> &'static Mutex<Sender<Job>> {
     VOICE.get_or_init(|| {
@@ -159,6 +182,7 @@ fn speaker(rx: Receiver<Job>) {
             Job::Say(text) => text,
         };
         // Stop whatever is speaking, both engines.
+        SPEAKING_UNTIL.store(0, Relaxed);
         play(None);
         if let Some(sapi) = &sapi {
             let _ = unsafe { sapi.Speak(&HSTRING::new(), (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32, None) };
@@ -181,6 +205,7 @@ fn speaker(rx: Receiver<Job>) {
                             eprintln!("tts: effect: {e}");
                         }
                         if !newer_pending(&rx, &mut models, &mut voice, &mut piper) {
+                            speaking_for(wav_duration(&wav).unwrap_or_default());
                             play(Some(&wav));
                         }
                         last_wav = Some(wav);
@@ -194,6 +219,8 @@ fn speaker(rx: Receiver<Job>) {
             }
         }
         if let Some(sapi) = &sapi {
+            // SAPI does not say how long: about 70 ms a character.
+            speaking_for(Duration::from_millis(70 * text.chars().count() as u64));
             sapi_say(sapi, &text);
         }
     }

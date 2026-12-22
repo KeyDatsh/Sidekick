@@ -198,7 +198,10 @@ pub fn run(handle: &AppHandle, name: &str, input: &Value) -> Option<(String, Res
         }
         _ => return None,
     };
-    Some(done)
+    // A step the user said no to did not happen: the activity log must not say it did.
+    let (label, result) = done;
+    let declined = matches!(&result, Err(e) if e.as_str() == "The user said no");
+    Some((if declined { format!("Cancelled (you said no): {label}") } else { label }, result))
 }
 
 fn confirm_detail(handle: &AppHandle, what: &str, detail: &str) -> bool {

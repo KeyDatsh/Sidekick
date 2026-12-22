@@ -1,0 +1,431 @@
+'use strict';
+// The Command Deck: the control window drawn as a full-screen HUD. Loaded before main.js and used by it;
+// it only defines things, so main.js's helpers (h, ui, call…) are there by the time any of it runs.
+//
+// The shell (top bar, side panels, the Core, the command line) is built once and kept: a full redraw
+// would restart the Core's animation and drop what is being typed. Each part has its own paint
+// function; `draw()` in main.js calls them, events call only the ones they change.
+
+// Modules of the deck, in the order of the top bar. 'deck' is the home: the Core and the conversation.
+const DECK_NAV = [
+  ['deck', 'Deck'], ['tasks', 'Missions'], ['report', 'Debrief'], ['notes', 'Memory'],
+  ['transcript', 'Transcript'], ['meeting', 'Meeting'], ['settings', 'Config'],
+];
+const HOME_VIEWS = ['deck', 'start'];
+// How long a failed reply keeps the Core red.
+const ALERT_MS = 20_000;
+// Calendar events are fetched over the network: at most this often.
+const CALENDAR_EVERY_MS = 10 * 60_000;
+
+const deck = {
+  shell: null, // the kept elements, see deckShell()
+  status: null, // the last deck_status reading
+  calendar: null, // { at, day, events, error }
+  errorAt: 0, // when the latest reply failed
+  polling: null,
+};
+
+const svgNs = 'http://www.w3.org/2000/svg';
+function svg(tag, attrs, ...children) {
+  const el = document.createElementNS(svgNs, tag);
+  for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v);
+  el.append(...children);
+  return el;
+}
+
+// The Core: rings that turn at their own speeds around a glowing centre. Its look follows the
+// `state-…` class on the deck (see style.css).
+function coreElement(size) {
+  const ring = (cls, r, width, dash, opacity) => svg('circle', {
+    class: cls, cx: 220, cy: 220, r, fill: 'none', stroke: 'currentColor', 'stroke-width': width,
+    'stroke-dasharray': dash, opacity,
+  });
+  const art = svg('svg', { viewBox: '0 0 440 440', 'aria-hidden': 'true', class: 'core-art' },
+    svg('g', { class: 'spin-a' }, ring('', 212, 1, '1 7', '.55'), ring('', 204, 2, '70 18 12 18 140 30', '.7')),
+    svg('g', { class: 'spin-b' }, ring('', 186, 3, '120 40 30 40 220 60', '.85'), ring('', 172, 1, '', '.3')),
+    svg('g', { class: 'spin-c' }, ring('', 148, 9, '3 9', '.45'), ring('', 128, 2, '60 300', '.9')),
+    svg('g', { class: 'spin-d' }, ring('', 110, 1, '18 10', '.5')));
+  const bars = h('div.core-wave', {}, [10, 18, 26, 14, 30, 22, 12, 28, 16, 24, 11, 20]
+    .map((v, i) => { const b = h('span'); b.style.height = `${v}px`; b.style.animationDelay = `${i * 0.08}s`; return b; }));
+  const el = h(`div.core${size ? `.${size}` : ''}`, {}, art, h('div.core-glow'), h('div.core-centre'), bars);
+  return el;
+}
+
+// The Core's state, from what the assistant and the voice report.
+function coreState() {
+  const a = ui.snap?.assistant;
+  if (!a) return 'idle';
+  if (a.confirm) return 'authorize';
+  if (a.listening !== null && a.listening !== undefined) return 'listening';
+  if (a.busy) return 'thinking';
+  if (deck.status?.speaking) return 'speaking';
+  if (Date.now() - deck.errorAt < ALERT_MS) return 'alert';
+  return 'idle';
+}
+
+const STATE_LABEL = {
+  idle: 'Standing by', listening: 'Listening', thinking: 'Working', speaking: 'Speaking',
+  authorize: 'Authorization required', alert: 'Alert',
+};
+
+const greeting = () => {
+  const hour = new Date().getHours();
+  return hour < 5 ? 'Good night' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+};
+
+const two = (n) => String(n).padStart(2, '0');
+const clockText = (d) => `${two(d.getHours())}:${two(d.getMinutes())}`;
+const ago = (iso) => {
+  const m = Math.max(0, Math.round((Date.now() - new Date(iso)) / 60_000));
+  return m < 1 ? 'now' : m < 60 ? `${m} min ago` : `${Math.round(m / 6) / 10} h ago`;
+};
+const until = (date) => {
+  const m = Math.round((date - Date.now()) / 60_000);
+  return m < 60 ? `in ${m} min` : `in ${Math.floor(m / 60)} h ${two(m % 60)}`;
+};
+
+// A HUD panel: a label, an optional figure on the right, and its body.
+function hudPanel(cls, label, figure, ...body) {
+  return h(`section.hud${cls ? `.${cls}` : ''}`, {},
+    h('div.hud-head', {}, h('span.hud-label', {}, label), figure !== null && figure !== undefined && h('span.hud-figure', {}, figure)),
+    ...body);
+}
+
+function deckShell() {
+  if (deck.shell) return deck.shell;
+  const s = {};
+  s.clock = h('div.clock');
+  s.date = h('div.clock-date');
+  s.nav = h('nav.deck-nav', { ariaLabel: 'Deck modules' });
+  s.status = h('span.deck-status', {}, 'SK-01 · ONLINE');
+  s.left = h('div.deck-side.left');
+  s.ops = h('div');
+  s.systems = h('div');
+  s.activity = h('div');
+  s.core = coreElement();
+  s.caption = h('div.core-caption');
+  s.home = h('div.home');
+  s.module = h('div.module');
+  s.center = h('div.deck-center', {}, h('div.core-wrap', {}, s.core, s.caption), s.home, s.module);
+  s.mini = coreElement('mini');
+  s.input = h('input.command', {
+    placeholder: 'Type a command, or hold the voice key and speak',
+    autocomplete: 'off', spellcheck: false, ariaLabel: 'Command',
+    onkeydown: (e) => {
+      if (e.key !== 'Enter' || !s.input.value.trim()) return;
+      askAssistant(s.input.value);
+      s.input.value = '';
+      if (!HOME_VIEWS.includes(ui.view)) go('deck');
+    },
+  });
+  s.hint = h('span.cmd-hint');
+  s.overlay = h('div.overlay-slot');
+  s.root = h('div.deck', {},
+    h('header.topbar', {},
+      h('div.brand', {}, h('span.brand-name', {}, 'SIDEKICK'), s.status),
+      h('div.topline'),
+      s.nav,
+      h('div.clock-box', {}, s.clock, s.date)),
+    h('div.deck-body', {}, s.left, s.center,
+      h('div.deck-side.right', {},
+        hudPanel('', 'Operations · Claude Code', null, s.ops),
+        hudPanel('', 'Systems', null, s.systems),
+        hudPanel('grow-panel', 'Activity', null, s.activity))),
+    h('footer.cmdbar', {}, s.mini, h('span.prompt', { ariaHidden: 'true' }, '›'), s.input, s.hint,
+      h('button.hud-btn', { onclick: () => invoke('stop_speaking'), title: 'Stop speaking' }, 'Quiet'),
+      h('button.hud-btn', { onclick: () => invoke('new_conversation'), title: 'Start a new conversation' }, 'New'),
+      h('button.hud-btn', { onclick: () => invoke('deactivate'), title: 'Hide the deck' }, 'Esc')),
+    s.overlay);
+  deck.shell = s;
+  return s;
+}
+
+// The whole deck, from the latest snapshot. `module`: the open view's elements, or null at home.
+function drawDeck(module) {
+  const s = deckShell();
+  if (root.firstChild !== s.root) root.replaceChildren(s.root);
+  const home = HOME_VIEWS.includes(ui.view);
+  s.root.classList.toggle('module-open', !home);
+  paintNav();
+  paintLeft();
+  if (home) {
+    paintHome();
+    s.module.replaceChildren();
+  } else {
+    s.home.replaceChildren();
+    s.module.replaceChildren(...module.filter(Boolean));
+  }
+  paintActivity();
+  paintCore();
+  paintStatus();
+  paintClock();
+  const s2 = ui.snap.settings;
+  s.hint.textContent = s2.voice
+    ? `Hold ${hotkeyLabel(s2.voice_hotkey)}${s2.wake_word ? ' or say “Jarvis”' : ''}`
+    : 'Voice is off';
+  s.overlay.replaceChildren(...[moveMenu()].filter(Boolean));
+}
+
+function paintNav() {
+  const s = deck.shell;
+  const current = ui.view === 'start' ? 'deck' : ['edit', 'quick', 'ai'].includes(ui.view) ? 'tasks' : ui.view;
+  s.nav.replaceChildren(...DECK_NAV.map(([view, text]) => h(`button.nav${current === view ? '.on' : ''}${view === 'meeting' && meeting.status.running ? '.live' : ''}`,
+    { onclick: () => go(view), ariaCurrent: current === view ? 'page' : 'false' }, text)));
+}
+
+function paintClock() {
+  const s = deck.shell;
+  if (!s) return;
+  const now = new Date();
+  s.clock.textContent = clockText(now);
+  s.date.textContent = now.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+// Left column: today's missions, the day's timeline, memory.
+function paintLeft() {
+  const s = deck.shell;
+  const tasks = ui.snap.today_tasks;
+  const open = tasks.filter((t) => !t.done).sort((a, b) => Number(b.started) - Number(a.started));
+  const done = tasks.filter((t) => t.done);
+  const shown = [...open, ...done].slice(0, 7);
+  const mission = (t) => h(`div.mission${t.done ? '.done' : t.started ? '.live' : ''}`, {},
+    h('button.mission-check', {
+      title: t.done ? 'Reopen' : 'Mark done', ariaLabel: t.done ? `Reopen ${t.title}` : `Mark ${t.title} done`,
+      onclick: act(() => call('set_done', { id: t.id, done: !t.done })),
+    }),
+    h('button.mission-title', { title: t.body || t.title, onclick: () => { ui.editing = t; ui.view = 'edit'; draw(); } },
+      h('span.mission-name', {}, t.title),
+      h('span.mission-meta', {}, [t.done ? 'Done' : t.started ? 'In progress' : 'Queued', projectLabel(t.project_id)].filter(Boolean).join(' · '))));
+  const missions = hudPanel('', 'Missions · today', `${done.length} / ${tasks.length}`,
+    h('div.missions', {}, shown.map(mission),
+      !tasks.length && h('span.hud-empty', {}, 'No missions today. Type one below, or say “add a task…”.'),
+      tasks.length > shown.length && h('button.hud-link', { onclick: () => go('tasks') }, `+ ${tasks.length - shown.length} more`)));
+  s.left.replaceChildren(missions, timelinePanel(), memoryPanel());
+}
+
+function timelinePanel() {
+  const c = deck.calendar;
+  const today = ui.snap.today;
+  if (!c || c.day !== today || Date.now() - c.at > CALENDAR_EVERY_MS) loadCalendar(today);
+  const events = (c?.events || []).filter((e) => !e.all_day);
+  const now = new Date();
+  const dayStart = new Date(`${today}T00:00:00`);
+  const pos = (d) => `${Math.min(100, Math.max(0, ((d - dayStart) / 864e5) * 100))}%`;
+  const bar = h('div.timeline', {},
+    h('div.tl-axis'),
+    events.map((e) => {
+      const start = new Date(e.start);
+      const end = new Date(e.end);
+      const block = h(`div.tl-event${end < now ? '.past' : start <= now ? '.now' : ''}`, { title: `${clockText(start)}–${clockText(end)} ${e.title}` });
+      block.style.left = pos(start);
+      block.style.width = `max(3px, calc(${pos(end)} - ${pos(start)}))`;
+      return block;
+    }),
+    (() => { const n = h('div.tl-now'); n.style.left = pos(now); return n; })());
+  const ticks = h('div.tl-ticks', {}, ['00', '06', '12', '18', '24'].map((t) => h('span', {}, t)));
+  const next = events.filter((e) => new Date(e.end) > now).slice(0, 3);
+  const allDay = (c?.events || []).filter((e) => e.all_day);
+  const list = h('div.tl-list', {},
+    allDay.map((e) => h('div.tl-item', {}, h('span.tl-time', {}, 'All day'), h('span.tl-title', {}, e.title))),
+    next.map((e) => {
+      const start = new Date(e.start);
+      const live = start <= now;
+      return h(`div.tl-item${live ? '.live' : ''}`, {},
+        h('span.tl-time', {}, clockText(start)),
+        h('span.tl-title', { title: e.location || e.title }, e.title),
+        h('span.tl-until', {}, live ? 'now' : until(start)));
+    }),
+    c?.error && h('span.hud-empty', {}, c.error),
+    c && !c.error && !next.length && !allDay.length && h('span.hud-empty', {}, 'Nothing else on the calendar today.'),
+    !c && h('span.hud-empty', {}, 'Reading the calendar…'));
+  return hudPanel('', 'Timeline · 24 h', clockText(now), bar, ticks, list);
+}
+
+let calendarLoading = false;
+function loadCalendar(day) {
+  if (calendarLoading) return;
+  calendarLoading = true;
+  invoke('calendar_day', { day })
+    .then((events) => (deck.calendar = { at: Date.now(), day, events, error: null }),
+      (e) => (deck.calendar = { at: Date.now(), day, events: [], error: String(e) }))
+    .finally(() => { calendarLoading = false; if (CONTROL && ui.snap) paintLeft(); });
+}
+
+function memoryPanel() {
+  const when = (due) => {
+    const [d, t] = due.split(' ');
+    return d === ui.snap.today ? t : `${dayShort(d)} ${t}`;
+  };
+  const reminders = ui.snap.reminders.slice(0, 3);
+  const notes = ui.snap.notes.slice(0, 3);
+  return hudPanel('', 'Memory', `${ui.snap.notes.length} notes`,
+    h('div.memory', {},
+      reminders.map((r) => h('div.mem.reminder', {}, h('span.mem-when', {}, when(r.due)), h('span.mem-text', {}, r.text))),
+      notes.map((n) => h('button.mem.note', { onclick: () => go('notes'), title: n.body || n.title }, h('span.mem-text', {}, n.title))),
+      !reminders.length && !notes.length && h('span.hud-empty', {}, 'Nothing kept yet. Say “note that…” or “remind me…”.')));
+}
+
+// The centre at home: what the Core is doing, the latest exchange, a question to answer, or the greeting.
+function paintHome() {
+  const s = deck.shell;
+  const a = ui.snap.assistant;
+  const state = coreState();
+  const turns = a.turns;
+  const last = turns.at(-1);
+  const asked = last?.me ? last : turns.at(-2)?.me ? turns.at(-2) : null;
+  const reply = last && !last.me ? last : null;
+  const parts = [];
+  if (ui.view === 'start') {
+    parts.push(startProtocol());
+  } else if (state === 'authorize') {
+    parts.push(authorizeCard(a.confirm));
+  } else if (state === 'listening') {
+    parts.push(h('div.heard', {}, a.listening || '…'));
+  } else if (state === 'thinking') {
+    if (asked) parts.push(h('div.asked', {}, asked.text));
+    parts.push(h('div.steps-live', {}, a.steps.length ? a.steps.map((st, i) => h(`div${i === a.steps.length - 1 ? '.current' : ''}`, {}, st)) : h('div.current', {}, 'Thinking')));
+  } else if (reply) {
+    if (asked) parts.push(h('div.asked', {}, asked.text));
+    // A long reply reads better left-aligned and a size smaller.
+    const long = reply.text.length > 240;
+    parts.push(h(`div.reply${reply.error ? '.error' : ''}${long ? '.long' : ''}`, {},
+      h('div.reply-en', { lang: 'en' }, reply.text),
+      reply.uk && h('div.reply-uk', { lang: 'uk' }, reply.uk)));
+  } else {
+    parts.push(h('div.reply', {}, h('div.reply-en', {}, `${greeting()}. ${briefing()}`)));
+  }
+  s.home.replaceChildren(...parts);
+  s.home.scrollTop = 0;
+}
+
+// One line on the day: open missions and the next event.
+function briefing() {
+  const open = ui.snap.today_tasks.filter((t) => !t.done);
+  const live = open.filter((t) => t.started).length;
+  const parts = [open.length
+    ? `${plural(open.length, 'mission', 'missions')} open${live ? `, ${live} in progress` : ''}.`
+    : 'No open missions today.'];
+  const now = new Date();
+  const next = (deck.calendar?.events || []).find((e) => !e.all_day && new Date(e.start) > now);
+  if (next) parts.push(`${next.title} ${until(new Date(next.start))}.`);
+  return parts.join(' ');
+}
+
+function authorizeCard(question) {
+  const [head, ...detail] = question.split('\n');
+  return h('div.authorize', {},
+    h('div.auth-head', {}, head),
+    detail.length > 0 && h('pre.auth-detail', {}, detail.join('\n')),
+    h('div.auth-actions', {},
+      h('span.auth-hint', {}, 'Say “yes” or “no”, or choose'),
+      h('button.hud-btn.amber', { onclick: () => invoke('answer_assistant', { yes: false }) }, 'No'),
+      h('button.hud-btn.amber.solid', { onclick: () => invoke('answer_assistant', { yes: true }), 'data-focus': '' }, 'Yes, go ahead')));
+}
+
+// At launch: the morning protocol.
+function startProtocol() {
+  const apps = ui.snap.settings.work_apps;
+  const next = () => { ui.day = ui.snap.today; go('deck'); };
+  const startWork = async () => {
+    if (!apps.length) {
+      toast('Add work apps first', true);
+      return go('settings');
+    }
+    await work('start_work', 'Opening…');
+    next();
+  };
+  return h('div.protocol', {},
+    h('div.reply-en', {}, `${greeting()}. ${briefing()}`),
+    h('div.proto-sub', {}, dayLong(ui.snap.today)),
+    h('div.proto-actions', {},
+      h('button.hud-btn.solid', { onclick: startWork, disabled: !!ui.work, 'data-focus': '' }, ui.work ? 'Opening…' : 'Start work'),
+      h('button.hud-btn', { onclick: next, disabled: !!ui.work }, 'Continue'),
+      h('button.hud-btn.quiet', { onclick: () => invoke('quit') }, 'Close Sidekick')),
+    h('div.proto-sub', {}, apps.length ? `Start work opens ${apps.map((a) => a.name).join(', ')}.` : 'Work apps are set in Config.'));
+}
+
+function paintCore() {
+  const s = deck.shell;
+  if (!s) return;
+  const state = coreState();
+  for (const cls of [...s.root.classList]) if (cls.startsWith('state-')) s.root.classList.remove(cls);
+  s.root.classList.add(`state-${state}`);
+  const a = ui.snap.assistant;
+  s.caption.textContent = STATE_LABEL[state];
+  s.mini.title = STATE_LABEL[state];
+}
+
+function paintActivity() {
+  const s = deck.shell;
+  const a = ui.snap.assistant;
+  const steps = [...a.turns.flatMap((t) => (t.me ? [] : t.steps)), ...(a.busy ? a.steps : [])].slice(-9).reverse();
+  s.activity.replaceChildren(h('div.activity', {},
+    steps.map((st, i) => h(`div.act-line${i === 0 && a.busy ? '.live' : ''}`, {}, st)),
+    !steps.length && h('span.hud-empty', {}, 'Actions the assistant takes are listed here.')));
+}
+
+// Right column: Claude Code and the PC, from deck_status.
+function paintStatus() {
+  const s = deck.shell;
+  if (!s) return;
+  const st = deck.status;
+  const ops = st?.operations || [];
+  s.ops.replaceChildren(h('div.ops', {},
+    ops.slice(0, 5).map((o) => {
+      const recent = o.last_active && Date.now() - new Date(o.last_active) < 3 * 60_000;
+      return h(`div.op${recent ? '.live' : ''}`, { title: o.path },
+        h('div.op-row', {}, h('span.op-name', {}, o.name),
+          h('span.op-state', {}, recent ? 'Active now' : o.last_active ? ago(o.last_active) : '')),
+        o.last_request && h('div.op-req', { title: o.last_request }, o.last_request),
+        h('div.op-meta', {}, `${plural(o.requests, 'request', 'requests')}${o.active_minutes ? ` · ${duration(o.active_minutes)}` : ''}`));
+    }),
+    !st && h('span.hud-empty', {}, 'Reading Claude Code…'),
+    st && !ops.length && h('span.hud-empty', {}, 'No Claude Code work today yet.')));
+  const meter = (label, value, text) => {
+    const fill = h('div.meter-fill');
+    fill.style.width = `${value ?? 0}%`;
+    return h(`div.meter${value >= 85 ? '.hot' : ''}`, {}, h('span.meter-label', {}, label),
+      h('div.meter-track', {}, fill), h('span.meter-value', {}, value === null || value === undefined ? '—' : text ?? `${value}%`));
+  };
+  const g = st?.gpu;
+  const vram = g ? Math.round((100 * g.memory_used_mb) / g.memory_total_mb) : null;
+  const v = ui.snap.voice;
+  const set = ui.snap.settings;
+  const voice = !set.voice ? 'Off' : v.error ? 'Error' : v.ready ? (set.wake_word ? 'Wake word' : 'Push to talk') : 'Starting';
+  s.systems.replaceChildren(h('div.meters', {},
+    meter('CPU', st?.cpu),
+    meter('RAM', st?.memory),
+    meter('GPU', g?.load),
+    meter('VRAM', vram, g ? `${(g.memory_used_mb / 1024).toFixed(1)} GB` : undefined),
+    h('div.sys-line', {}, h('span.meter-label', {}, 'Voice'), h(`span.sys-value${v.error ? '.bad' : ''}`, { title: v.note }, voice)),
+    h('div.sys-line', {}, h('span.meter-label', {}, 'Meeting'),
+      h(`span.sys-value${meeting.status.running ? '.on' : ''}`, {}, meeting.status.running ? 'Live subtitles' : 'Off'))));
+}
+
+// While the deck is open: readings each second, and the clock.
+function deckPolling(on) {
+  clearInterval(deck.polling);
+  deck.polling = null;
+  if (!on) return;
+  const tick = async () => {
+    paintClock();
+    try {
+      deck.status = await invoke('deck_status');
+    } catch (e) {
+      console.error(e);
+      return;
+    }
+    if (ui.snap && deck.shell) { paintStatus(); paintCore(); }
+  };
+  tick();
+  deck.polling = setInterval(tick, 1000);
+}
+
+// The deck plays its start-up each time it is summoned.
+function deckBoot() {
+  const s = deck.shell;
+  if (!s) return;
+  s.root.classList.remove('boot');
+  void s.root.offsetWidth; // restart the animation
+  s.root.classList.add('boot');
+}
