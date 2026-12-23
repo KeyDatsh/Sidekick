@@ -74,6 +74,10 @@ sentences, no markdown, no lists unless asked, no URLs read out (name the site i
 is spoken aloud, so keep it to what the user needs. After the English reply write a line containing only \
 ===UK=== and then the same reply translated into Ukrainian.
 
+Sidekick is your own program: everything the user can do in it you can do with your tools (tasks, \
+projects, folders, notes, reminders, modes, protocols, meetings, mail suggestions), and the pc tools reach \
+the rest of the PC. Never tell the user to do something by hand that a tool can do.
+
 You manage the user's to-do list: tasks belong to a day (or to the 'later' list) and to a project of a \
 client. Look tasks up before changing them, and when a request names a task loosely, pick the clear match \
 or ask which one. Names of clients and projects in a spoken request are often misheard (\"TWABR\" for \
@@ -323,6 +327,25 @@ fn tools() -> Value {
                 "details": { "type": "string" },
                 "project_id": { "type": ["integer", "null"] },
             }), &["task_id", "title", "details", "project_id"]),
+        tool("delete_tasks", "Deletes tasks for good (the user is asked once for all of them). For tasks that \
+              were done, prefer marking them done: they stay in the reports.",
+            json!({ "task_ids": { "type": "array", "items": { "type": "integer" } } }), &["task_ids"]),
+        tool("add_project", "Adds a client's project, to link tasks, notes and code folders to.",
+            json!({ "client": { "type": "string" }, "name": { "type": "string", "description": "The project, or empty" } }),
+            &["client", "name"]),
+        tool("archive_project", "Archives a project: it leaves the lists, its tasks and reports stay.",
+            json!({ "project_id": { "type": "integer" } }), &["project_id"]),
+        tool("link_folder", "Links a code folder to a project, so the coding assistant's work there counts \
+              towards it in reports. project_id null: leave the folder out of reports. forget: remove the link, \
+              and the report asks about the folder again.",
+            json!({
+                "path": { "type": "string" },
+                "project_id": { "type": ["integer", "null"] },
+                "forget": { "type": "boolean" },
+            }), &["path", "project_id", "forget"]),
+        tool("meeting", "Starts or stops the meeting subtitles (what others say on the call, translated into \
+              Ukrainian).",
+            json!({ "action": { "type": "string", "enum": ["start", "stop"] } }), &["action"]),
         tool("list_projects", "The user's clients and projects with their ids and the code folders linked to them.",
             json!({}), &[]),
         tool("day_report", "What was done on a day: tasks started or done, with the summaries written for \
@@ -576,6 +599,79 @@ fn run(handle: &AppHandle, name: &str, input: &Value) -> (String, Result<Value, 
                 Ok(json!("ok"))
             });
             ("Edited a task".into(), result)
+        }
+        "delete_tasks" => {
+            let ids: Vec<i64> = input["task_ids"].as_array().map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
+            let result = (|| {
+                let titles: Vec<(i64, String)> = {
+                    let db = app.db();
+                    ids.iter().filter_map(|&id| db.task_title(id).ok().flatten().map(|t| (id, t))).collect()
+                };
+                if titles.is_empty() {
+                    return Err("No such tasks".to_owned());
+                }
+                let what = if titles.len() == 1 {
+                    format!("delete the task “{}”", titles[0].1)
+                } else {
+                    format!("delete {} tasks\n{}", titles.len(), titles.iter().map(|(_, t)| format!("• {t}")).collect::<Vec<_>>().join("\n"))
+                };
+                if !confirm(handle, &what) {
+                    return Err("The user said no".to_owned());
+                }
+                let db = app.db();
+                for (id, _) in &titles {
+                    db.delete_task(*id).map_err(err)?;
+                }
+                Ok(json!({ "deleted": titles.len() }))
+            })();
+            (format!("Deleted {} task(s)", ids.len()), result)
+        }
+        "add_project" => {
+            let client = input["client"].as_str().unwrap_or_default().trim().to_owned();
+            let name = input["name"].as_str().unwrap_or_default().trim().to_owned();
+            let result = if client.is_empty() {
+                Err("The client is empty".to_owned())
+            } else {
+                app.db().add_project(&client, &name).map_err(err).map(|id| json!({ "project_id": id }))
+            };
+            (format!("Added the project {client} {name}"), result)
+        }
+        "archive_project" => {
+            let result = id_arg(input, "project_id").and_then(|id| {
+                let label = project_label(Some(id));
+                if label.is_empty() {
+                    return Err("No such project".to_owned());
+                }
+                if !confirm(handle, &format!("archive the project {label}")) {
+                    return Err("The user said no".to_owned());
+                }
+                app.db().archive_project(id).map_err(err)?;
+                Ok(json!("ok"))
+            });
+            ("Archived a project".into(), result)
+        }
+        "link_folder" => {
+            let path = input["path"].as_str().unwrap_or_default().trim().to_owned();
+            let result = if path.is_empty() {
+                Err("The path is empty".to_owned())
+            } else if input["forget"].as_bool().unwrap_or(false) {
+                app.db().forget_folder(&path).map_err(err).map(|_| json!("ok"))
+            } else {
+                let project = valid_project(input["project_id"].as_i64()); // before app.db(): it locks the database too
+                app.db().set_folder(&path, project).map_err(err).map(|_| json!("ok"))
+            };
+            (format!("Linked the folder {path}"), result)
+        }
+        "meeting" => {
+            let start = input["action"].as_str() == Some("start");
+            let result = if start {
+                let mic = crate::Settings::load(&app.db()).mic_device;
+                crate::meeting::start(handle, crate::models_dir(app), &mic, app.data_dir.join("speech.log")).map(|()| json!("ok"))
+            } else {
+                crate::meeting::stop(handle);
+                Ok(json!("ok"))
+            };
+            (if start { "Started the meeting subtitles" } else { "Stopped the meeting subtitles" }.into(), result)
         }
         "list_projects" => {
             let result = (|| {

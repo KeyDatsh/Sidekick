@@ -344,6 +344,12 @@ impl Db {
         Ok(())
     }
 
+    /// A task's title, or None when there is no such task.
+    pub fn task_title(&self, id: i64) -> Res<Option<String>> {
+        use rusqlite::OptionalExtension;
+        self.0.query_row("SELECT title FROM tasks WHERE id = ?1", [id], |r| r.get(0)).optional()
+    }
+
     pub fn delete_task(&self, id: i64) -> Res<()> {
         self.0.execute("DELETE FROM tasks WHERE id = ?1", [id])?;
         Ok(())
@@ -797,6 +803,15 @@ mod tests {
         db.add_task("new", "", None, Some(WED)).unwrap();
         let titles: Vec<String> = db.tasks(Some(WED)).unwrap().into_iter().map(|t| t.title).collect();
         assert_eq!(titles, ["old", "new"]);
+    }
+
+    #[test]
+    fn a_task_is_found_by_its_id_and_deleted() {
+        let db = db();
+        let id = db.add_task("Merged leftover", "", None, None).unwrap();
+        assert_eq!(db.task_title(id).unwrap().as_deref(), Some("Merged leftover"));
+        db.delete_task(id).unwrap();
+        assert_eq!(db.task_title(id).unwrap(), None);
     }
 
     #[test]
