@@ -754,3 +754,8 @@ button.icon.on { background: rgba(255,255,255,.08); color: #fff; }
 .hud.grow-panel.folded { flex: none; min-height: 0; }
 .hud.air-on .hud-sum { color: #ff8a8a; }
 .air-state.caution b { color: #ffcf3f; }
+
+/* The Core is a canvas (deck.js, planet): wider than its box, for the rings. */
+.core-canvas { position: absolute; left: -15%; top: -15%; width: 130%; height: 130%; pointer-events: none; }
+.deck .core-wrap { gap: 22px; }
+.core.mini, .core.hud { overflow: visible; }
