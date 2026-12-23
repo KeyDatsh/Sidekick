@@ -191,6 +191,14 @@ The app is Tauri v2 with a plain-JS UI (`ui/main.js`, `ui/style.css`). The backe
   - `SIDEKICK_DRY_SHUTDOWN` makes it a test run that closes nothing and keeps the PC on.
 - Tested on test data: Chill closed the test work app, kept Telegram, and found Steam and Discord already open. A Shutdown left without an answer stopped at "Ask first" and closed nothing.
 
+**Stage 8 — a desktop application: done (2026-12-23).** The Command Deck is an ordinary window, not an overlay:
+- title bar, taskbar, Alt+Tab, minimise/maximise, resizable (at least 1000×640);
+- it opens at launch where it was left (maximised or its size and place: `win.deck`, `win.deck.max`); maximised the first time;
+- ✕ and the Hide button hide it to the tray, where Sidekick goes on listening and reminding; Quit is in the tray menu;
+- the hotkey brings it to the front, or hides it when it is in front. Esc closes forms and goes back to home, never hides;
+- shown again, it keeps the view that was open;
+- the HUD hides while the window has focus (it would cover it).
+
 The redesign brief is complete. Not verified by ear or live: the cues, the scheduled briefing and shutdown, and the protocols Meeting prep, Debrief and Shutdown.
 
 ## Open design questions

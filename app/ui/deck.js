@@ -143,7 +143,7 @@ function deckShell() {
     h('footer.cmdbar', {}, s.mini, h('span.prompt', { ariaHidden: 'true' }, '›'), s.input, s.hint,
       h('button.hud-btn', { onclick: () => invoke('stop_all'), title: 'Stop speaking, the request under way and the protocol running (or say “stop”)' }, 'Stop'),
       h('button.hud-btn', { onclick: () => invoke('new_conversation'), title: 'Start a new conversation' }, 'New'),
-      h('button.hud-btn', { onclick: () => invoke('deactivate'), title: 'Hide the deck' }, 'Esc')),
+      h('button.hud-btn', { onclick: () => invoke('deactivate'), title: 'Hide Sidekick to the tray (it goes on listening and reminding)' }, 'Hide')),
     s.overlay);
   deck.shell = s;
   return s;

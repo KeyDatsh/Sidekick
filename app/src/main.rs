@@ -925,7 +925,7 @@ fn on_hotkey(handle: &AppHandle, pressed: &Shortcut, state: ShortcutState) {
     }
     match keys {
         Some(k) if k.quick == *pressed => window::set_active(handle, true, Some("quick")),
-        Some(k) if k.toggle == *pressed => window::set_active(handle, !window::is_active(handle), None),
+        Some(k) if k.toggle == *pressed => window::toggle(handle),
         _ => {}
     }
 }

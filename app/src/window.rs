@@ -1,9 +1,10 @@
-//! Three windows, all on top, all hidden from screen capture unless the user allows it:
+//! Three windows, all hidden from screen capture unless the user allows it:
 //! - `tasks`: the Ambient HUD, a see-through, click-through column of pods (status, the assistant,
 //!   protocols, reminders), docked to a corner of one monitor's work area (settings `hud_corner`,
 //!   `hud_monitor`). It never takes the mouse or the keyboard;
-//! - `control`: the Command Deck, with tasks, report, settings. Shown by the hotkey over the whole
-//!   monitor the mouse is on, takes the keyboard; Esc hides it;
+//! - `control`: the Command Deck, with tasks, report, settings: an ordinary window, with a title bar,
+//!   in the taskbar and Alt+Tab. It opens at launch where the user left it (maximised or not); the hotkey
+//!   brings it to the front, or hides it when it is in front; ✕ hides it to the tray;
 //! - `meeting`: subtitles and the pause card, see-through and click-through, shown while its page asks
 //!   (a meeting runs or a pause phrase is on screen). It goes to the monitor of the call's window, at the
 //!   place the user left it on its own monitor, saved as `win.meeting` = "x,y,width,height".
@@ -33,7 +34,12 @@ pub const MEETING: &str = "meeting";
 pub const ALL: [&str; 3] = [TASKS, CONTROL, MEETING];
 
 /// Smallest sizes the user can resize them to, logical pixels.
-const MIN_CONTROL: (f64, f64) = (420.0, 260.0);
+const MIN_CONTROL: (f64, f64) = (1000.0, 640.0);
+/// Where the deck window was left: "x,y,width,height" when not maximised, and whether it was maximised.
+const DECK_RECT: &str = "win.deck";
+const DECK_MAX: &str = "win.deck.max";
+/// The deck page's own background, so the window is never white while it loads.
+const DECK_BACKGROUND: Color = Color(5, 10, 16, 255);
 const MIN_OVERLAY: (f64, f64) = (200.0, 80.0);
 /// Width of the HUD's column of pods, logical pixels.
 const HUD_WIDTH: f64 = 420.0;
@@ -75,6 +81,10 @@ pub fn set_capture_visible(window: &WebviewWindow, visible: bool) -> Result<(), 
 pub fn create(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let visible = app.state::<App>().db().setting("show_in_capture").ok().flatten().as_deref() == Some("1");
     for label in ALL {
+        if label == CONTROL {
+            create_deck(app, visible)?;
+            continue;
+        }
         let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
             .title("Sidekick")
             .decorations(false)
@@ -100,19 +110,16 @@ pub fn create(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             window.set_size(size)?;
             window.set_position(pos)?;
             save_rect(app, &window);
-            let min = if label == CONTROL { MIN_CONTROL } else { MIN_OVERLAY };
-            window.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize::new(min.0, min.1))))?;
+            window.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize::new(MIN_OVERLAY.0, MIN_OVERLAY.1))))?;
         }
         set_capture_visible(&window, visible)?;
-        if label != CONTROL {
-            window.set_ignore_cursor_events(true)?;
-        }
+        window.set_ignore_cursor_events(true)?;
         if label == TASKS {
             window.show()?;
         }
         let (handle, w) = (app.clone(), window.clone());
         window.on_window_event(move |event| match w.label() {
-            // The meeting window moves only in layout mode; the deck always fills its monitor.
+            // The meeting window moves only in layout mode.
             MEETING if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) && layout(&handle) => save_rect(&handle, &w),
             // A new monitor setup or scale: the HUD docks again.
             TASKS if matches!(event, WindowEvent::ScaleFactorChanged { .. }) => place_hud(&handle),
@@ -120,6 +127,93 @@ pub fn create(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     Ok(())
+}
+
+/// The deck: an ordinary window, opaque, with Windows' own title bar.
+fn create_deck(app: &AppHandle, capture_visible: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let window = WebviewWindowBuilder::new(app, CONTROL, WebviewUrl::App("index.html".into()))
+        .title("Sidekick")
+        .decorations(true)
+        .resizable(true)
+        .maximizable(true)
+        .minimizable(true)
+        .shadow(true)
+        .skip_taskbar(false)
+        .always_on_top(false)
+        .focused(false)
+        .visible(false)
+        .background_color(DECK_BACKGROUND)
+        .min_inner_size(MIN_CONTROL.0, MIN_CONTROL.1)
+        .build()?;
+    match saved_deck_rect(app, &window) {
+        Some((pos, size)) => {
+            window.set_size(size)?;
+            window.set_position(pos)?;
+        }
+        None => {
+            let (pos, size) = default_deck_rect(&window);
+            window.set_size(size)?;
+            window.set_position(pos)?;
+        }
+    }
+    if setting(app, DECK_MAX).as_deref() != Some("0") {
+        window.maximize()?;
+    }
+    set_capture_visible(&window, capture_visible)?;
+    let (handle, w) = (app.clone(), window.clone());
+    window.on_window_event(move |event| match event {
+        // ✕ hides it to the tray: Sidekick goes on listening and reminding. Quit is in the tray menu.
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            set_active(&handle, false, None);
+        }
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) => save_deck_rect(&handle, &w),
+        // The HUD stays on top of everything: while the deck is in front it would cover it, and shows the same.
+        WindowEvent::Focused(focused) => {
+            if let Some(hud) = handle.get_webview_window(TASKS) {
+                let _ = if *focused { hud.hide() } else { hud.show() };
+            }
+        }
+        _ => {}
+    });
+    Ok(())
+}
+
+/// Remembers whether the deck is maximised, and its place when it is not (a maximised or minimised
+/// window's size is not the one to restore).
+fn save_deck_rect(app: &AppHandle, window: &WebviewWindow) {
+    if window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(false) {
+        return;
+    }
+    let max = window.is_maximized().unwrap_or(false);
+    let state = app.state::<App>();
+    let db = state.db();
+    let _ = db.set_setting(DECK_MAX, if max { "1" } else { "0" });
+    if max {
+        return;
+    }
+    let (Ok(p), Ok(s)) = (window.outer_position(), window.outer_size()) else { return };
+    if s.width > 0 && s.height > 0 {
+        let _ = db.set_setting(DECK_RECT, &format!("{},{},{},{}", p.x, p.y, s.width, s.height));
+    }
+}
+
+fn saved_deck_rect(app: &AppHandle, window: &WebviewWindow) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
+    let [x, y, w, h] = numbers::<4>(&setting(app, DECK_RECT)?)?;
+    let rect = (PhysicalPosition::new(x as i32, y as i32), PhysicalSize::new(w as u32, h as u32));
+    on_screen(window, rect).then_some(rect)
+}
+
+/// First launch: 80% of the main monitor's work area, in its middle (shown maximised).
+fn default_deck_rect(window: &WebviewWindow) -> (PhysicalPosition<i32>, PhysicalSize<u32>) {
+    let Some(m) = primary(window) else { return (PhysicalPosition::new(80, 60), PhysicalSize::new(1600, 960)) };
+    let area = m.work_area();
+    let size = PhysicalSize::new(area.size.width * 4 / 5, area.size.height * 4 / 5);
+    let pos = PhysicalPosition::new(
+        area.position.x + (area.size.width - size.width) as i32 / 2,
+        area.position.y + (area.size.height - size.height) as i32 / 2,
+    );
+    (pos, size)
 }
 
 fn save_rect(app: &AppHandle, window: &WebviewWindow) {
@@ -156,8 +250,8 @@ fn on_screen(window: &WebviewWindow, (pos, size): (PhysicalPosition<i32>, Physic
     }))
 }
 
-/// First launch: the control window in the bottom right corner, the subtitles at the bottom middle.
-fn default_rect(window: &WebviewWindow, label: &str) -> (PhysicalPosition<i32>, PhysicalSize<u32>) {
+/// First launch: the subtitles at the bottom middle.
+fn default_rect(window: &WebviewWindow, _label: &str) -> (PhysicalPosition<i32>, PhysicalSize<u32>) {
     let monitor = window.primary_monitor().ok().flatten();
     let (m, area) = monitor
         .map(|m| (*m.position(), *m.size()))
@@ -167,10 +261,6 @@ fn default_rect(window: &WebviewWindow, label: &str) -> (PhysicalPosition<i32>, 
         m.x + area.width as i32 - s.width as i32 - 24,
         m.y + area.height as i32 - s.height as i32 - 72,
     );
-    if label == CONTROL {
-        let size = share(0.35, 0.35);
-        return (corner(size), size);
-    }
     let size = share(0.42, 0.2);
     (PhysicalPosition::new(m.x + (area.width as i32 - size.width as i32) / 2, corner(size).y), size)
 }
@@ -258,8 +348,13 @@ pub fn open_at_launch(app: &AppHandle) {
     state.window.active.store(true, Relaxed);
 }
 
-pub fn is_active(app: &AppHandle) -> bool {
-    app.state::<App>().window.active.load(Relaxed)
+/// The hotkey: brings the deck to the front, or hides it to the tray when it already is in front.
+pub fn toggle(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(CONTROL) else { return };
+    let in_front = window.is_visible().unwrap_or(false)
+        && !window.is_minimized().unwrap_or(false)
+        && hwnd(&window).is_ok_and(|h| unsafe { GetForegroundWindow() } == h);
+    set_active(app, !in_front, None);
 }
 
 /// Shows the control window and gives it the keyboard, or hides it.
@@ -273,19 +368,16 @@ pub fn set_active(app: &AppHandle, active: bool, view: Option<&str>) {
             let previous = unsafe { GetForegroundWindow() };
             state.window.previous.store(previous.0 as isize, Relaxed);
         }
-        // Hidden until now (also at launch, when it was marked active early).
-        if !window.is_visible().unwrap_or(false) {
-            fill_monitor(app, &window);
-        }
-        let _ = window.set_focusable(true);
         let _ = window.show();
+        if window.is_minimized().unwrap_or(false) {
+            let _ = window.unminimize();
+        }
         let _ = window.set_focus();
     } else if was_active {
         // Give the keyboard back only if we still have it: the user may have clicked elsewhere.
         let ours = hwnd(&window).is_ok_and(|h| unsafe { GetForegroundWindow() } == h);
         let previous = state.window.previous.swap(0, Relaxed);
         let _ = window.hide();
-        let _ = window.set_focusable(false);
         if ours && previous != 0 {
             let _ = unsafe { SetForegroundWindow(HWND(previous as _)) };
         }
@@ -293,20 +385,6 @@ pub fn set_active(app: &AppHandle, active: bool, view: Option<&str>) {
         set_layout(app, false);
     }
     let _ = app.emit_to(CONTROL, "active", serde_json::json!({ "active": active, "view": view }));
-}
-
-/// The deck covers the work area (all but the taskbar) of the monitor the mouse is on.
-fn fill_monitor(app: &AppHandle, window: &WebviewWindow) {
-    let monitor = app
-        .cursor_position()
-        .ok()
-        .and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten())
-        .or_else(|| window.primary_monitor().ok().flatten());
-    if let Some(m) = monitor {
-        let area = m.work_area();
-        let _ = window.set_position(area.position);
-        let _ = window.set_size(area.size);
-    }
 }
 
 /// Layout mode: the meeting window takes the mouse, can be moved and resized, and shows even without

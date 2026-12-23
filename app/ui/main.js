@@ -1217,16 +1217,21 @@ const views = {
   },
 };
 
-// Esc closes a form back to its list; anywhere else it hides the deck, which opens at home next time.
+// Esc closes a menu or a form back to its list, then a module back to home. The deck is a window:
+// Esc never hides it (✕ or the hotkey does). A clipboard task, summoned over another app, goes back to it.
 function escape() {
   if (closeMoveMenu()) return;
-  if (ui.view === 'start') ui.view = 'deck'; // the start protocol is only for the launch
+  if (ui.view === 'start') return go('deck'); // the start protocol is only for the launch
   if (['edit', 'ai'].includes(ui.view) || (ui.view === 'quick' && ui.draft?.from === 'ai')) {
     ui.draft = null;
     return go('tasks');
   }
-  if (ui.view === 'quick') ui.draft = null;
-  invoke('deactivate').catch(console.error);
+  if (ui.view === 'quick') {
+    ui.draft = null;
+    ui.view = 'deck';
+    return invoke('deactivate').catch(console.error);
+  }
+  if (ui.view !== 'deck') go('deck');
 }
 
 document.addEventListener('keydown', (e) => {
@@ -1319,13 +1324,11 @@ listen('active', async ({ payload }) => {
     ui.view = 'quick';
     return draw();
   }
+  // Shown again, the window keeps what was open; only an unplanned day opens on today's missions.
   if (payload.view) ui.view = payload.view;
-  else if (payload.active && !['quick', 'start', 'edit', 'ai'].includes(ui.view)) {
-    // Summoned: the deck opens at home, or on today's missions while the day is not planned yet.
-    ui.reportDay = null;
-    ui.reportStep = 1;
-    ui.view = ui.snap && ui.snap.plan_due ? 'tasks' : 'deck';
-    ui.day = ui.snap ? ui.snap.today : ui.day;
+  else if (payload.active && ui.view === 'deck' && ui.snap && ui.snap.plan_due) {
+    ui.view = 'tasks';
+    ui.day = ui.snap.today;
   }
   refresh().catch(console.error);
 });
