@@ -35,7 +35,7 @@ function svg(tag, attrs, ...children) {
 
 // The Core, drawn in 3D on a canvas: an armillary sphere. In the middle a glass sphere with a nucleus
 // and a net of neurons that signals run through; around it thin rings on several levels and in many
-// planes, one on each level (whole, dashed or dotted; the outer one facing us), each passing behind the sphere and in
+// planes, one on each level (each a whole thin line), each passing behind the sphere and in
 // front of it, drawn as fine glowing tubes that dim with depth. It sways, turns towards the pointer (--tilt-x/--tilt-y, deck.js coreTilt) and takes
 // the colour of --core-rgb. How it moves follows the `state-…` class of the deck or the HUD block:
 // standing by, thinking, working (a burst at each step: the element's stepAt), speaking (a burst from
@@ -59,16 +59,16 @@ const CORE_STATE = {
 };
 // The rings, one on each level (radius r, in sphere radii), each in its own plane: tilted by `a` about
 // x and turned by `b` about the vertical axis; `spin`: turns a second about their own centre at
-// standing by. `dash`: [pieces a turn, share drawn]; `dots`: dots a
-// turn; neither: whole. `width` in pixels at 1x; `alt`: Mix's rose.
+// standing by. Each is one whole line (a `dash`: [pieces a turn, share drawn], or `dots`: dots a
+// turn, would break it up). `width` in pixels at 1x; `alt`: Mix's rose.
 const RINGS = [
   { r: 1.22, a: 1.15, b: 0.3, spin: 0.2, width: 1.3, alpha: 0.85 },
-  { r: 1.42, a: -0.55, b: 1.2, spin: -0.12, dots: 110, width: 1.5, alpha: 0.85, alt: true },
-  { r: 1.62, a: 0.3, b: -0.9, spin: 0.08, dash: [36, 0.5], width: 1.2, alpha: 0.8 },
+  { r: 1.42, a: -0.55, b: 1.2, spin: -0.12, width: 1.5, alpha: 0.85, alt: true },
+  { r: 1.62, a: 0.3, b: -0.9, spin: 0.08, width: 1.2, alpha: 0.8 },
   { r: 1.82, a: 1.5, b: 2.0, spin: -0.06, width: 1.1, alpha: 0.7, alt: true },
-  { r: 2.02, a: 0.75, b: -2.3, spin: 0.045, dots: 160, width: 1.4, alpha: 0.75 },
-  { r: 2.22, a: -1.25, b: 0.7, spin: -0.03, dash: [60, 0.55], width: 1.1, alpha: 0.65, alt: true },
-  { r: 2.45, a: Math.PI / 2, b: 0, spin: 0.01, dash: [4, 0.82], width: 1.4, alpha: 0.85 },
+  { r: 2.02, a: 0.75, b: -2.3, spin: 0.045, width: 1.4, alpha: 0.75 },
+  { r: 2.22, a: -1.25, b: 0.7, spin: -0.03, width: 1.1, alpha: 0.65, alt: true },
+  { r: 2.45, a: Math.PI / 2, b: 0, spin: 0.01, width: 1.4, alpha: 0.85 },
 ];
 
 function coreSphere(el) {
