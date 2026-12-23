@@ -38,6 +38,8 @@ enum Msg<'a> {
     Heard { text: &'a str, other: &'a str, wake: bool },
     /// The wake word alone: listening for the command.
     Awake,
+    /// The key was held but the microphone gave only silence: muted, or taken by another app.
+    Silent,
     /// How loud the microphone is while a command is being listened to, 0 to 1.
     Level { level: f32 },
 }
@@ -139,6 +141,12 @@ pub fn run(models: &Path, mic: &Source, lang: &str, tx: Sender<Event>, rx: Recei
             }
         }
         for audio in finished {
+            let peak = audio.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            if peak < speech::SILENT {
+                eprintln!("voice: {:.1} s of silence from the microphone", audio.len() as f32 / 16_000.0);
+                send(Msg::Silent);
+                continue;
+            }
             let t = Instant::now();
             let (text, other) = speech.readings(&audio)?;
             eprintln!("voice: {:.1} s command in {} ms", audio.len() as f32 / 16_000.0, t.elapsed().as_millis());

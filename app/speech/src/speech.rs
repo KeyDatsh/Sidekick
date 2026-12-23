@@ -106,10 +106,20 @@ impl Speech {
     /// The more likely reading of a command, and the other one when it says something different:
     /// the assistant can tell from the context which was meant.
     pub fn readings(&mut self, audio: &[f32]) -> Res<(String, String)> {
+        let peak = audio.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        if peak < SILENT {
+            // Nothing came from the microphone: muted, or taken by another app.
+            return Ok((String::new(), String::new()));
+        }
         let audio = louder(audio);
         let (en, en_score) = self.run_command(&audio, Lang::En)?;
         let (uk, uk_score) = self.run_command(&audio, Lang::Uk)?;
-        eprintln!("voice: en {en_score:.2} «{en}», uk {uk_score:.2} «{uk}»");
+        eprintln!("voice: peak {:.0} dBFS, en {en_score:.2} «{en}», uk {uk_score:.2} «{uk}»", 20.0 * peak.log10());
+        // Whisper told to write Ukrainian but writing Latin ("Ég er stór") heard no Ukrainian.
+        let cyrillic = |s: &str| s.chars().any(|c| ('\u{400}'..='\u{4ff}').contains(&c));
+        let uk = if !uk.is_empty() && !cyrillic(&uk) && uk_score < -0.6 { String::new() } else { uk };
+        // A reading it was unsure of is a transliteration or a guess: not worth showing to the assistant.
+        let (en, en_score) = if en_score < -0.6 { (String::new(), f32::MIN) } else { (en, en_score) };
         let (text, other) = match self.prefer {
             // The user's language, unless it heard nothing at all.
             Some(Lang::Uk) => if uk.is_empty() || is_hallucination(&uk) { (en, uk) } else { (uk, en) },
@@ -193,6 +203,9 @@ impl Speech {
         Ok(out.into_iter().next().map(|r| r.0).unwrap_or_default())
     }
 }
+
+/// Below this peak (-66 dBFS) the microphone gave silence.
+pub const SILENT: f32 = 5e-4;
 
 /// A quiet recording raised to a normal level: Whisper hears a far or quiet microphone badly and fills
 /// what it cannot hear with subtitle lines. At most 12 times louder, so noise stays noise.

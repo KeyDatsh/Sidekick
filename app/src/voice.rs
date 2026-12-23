@@ -28,6 +28,8 @@ enum Msg {
         wake: bool,
     },
     Awake,
+    /// Only silence came from the microphone while the key was held.
+    Silent,
     Level { level: f32 },
     Error { message: String },
 }
@@ -158,6 +160,11 @@ fn on_message(handle: &AppHandle, generation: u64, msg: Msg) {
             drop(inner);
             agent::set_listening(handle, Some(text));
         }
+        Msg::Silent => {
+            drop(inner);
+            agent::set_listening(handle, None);
+            tts::say("I hear nothing from the microphone. Is it muted, or used by another app?");
+        }
         Msg::Awake => {
             drop(inner);
             agent::set_listening(handle, Some(String::new()));
@@ -179,7 +186,9 @@ fn on_message(handle: &AppHandle, generation: u64, msg: Msg) {
                 agent::submit(handle, text);
             } else {
                 // Two readings of the same words: Claude picks the one that makes sense.
-                agent::submit(handle, format!("{text}\n[Speech recognition also heard: {other}]"));
+                // The chat shows only what was heard; the second reading is for Claude alone.
+                let shown = text.clone();
+                agent::submit_with(handle, format!("{text}\n[Speech recognition also heard: {other}]"), &shown);
             }
         }
     }
