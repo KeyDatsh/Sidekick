@@ -423,7 +423,12 @@ fn ask(handle: &AppHandle, auth: &llm::Auth, text: &str) -> Result<Turn, String>
     if messages.len() > MAX_MESSAGES {
         messages.clear();
     }
+    // A conversation started over (too long, refused, or its last request failed) still knows what
+    // was just said: the turns in the window go in front, so "yes, please" keeps its meaning.
+    let earlier = recap(&view(handle).turns);
+    let with_recap = json!({ "role": "user", "content": format!("{}\n{earlier}{text}", now_line()) });
     let request = json!({ "role": "user", "content": format!("{}\n{text}", now_line()) });
+    let request = if messages.is_empty() && !earlier.is_empty() { with_recap.clone() } else { request };
     messages.push(request.clone());
     let tools = tools();
     let mut fresh = messages.len() == 1;
@@ -443,7 +448,7 @@ fn ask(handle: &AppHandle, auth: &llm::Auth, text: &str) -> Result<Turn, String>
             // The history was refused (it no longer matches its thinking blocks): start over with this request.
             Err(e) if !fresh && e.contains("different conversation") => {
                 log(handle, "error", &format!("{e} (starting a new conversation)"));
-                messages = vec![request.clone()];
+                messages = vec![if earlier.is_empty() { request.clone() } else { with_recap.clone() }];
                 fresh = true;
                 continue;
             }
@@ -504,6 +509,32 @@ fn ask(handle: &AppHandle, auth: &llm::Auth, text: &str) -> Result<Turn, String>
         }
     }
     Err("I could not finish that in a reasonable number of steps. Try putting it another way.".into())
+}
+
+/// Turns shown in front of a conversation that started over.
+const RECAP_TURNS: usize = 10;
+/// Characters kept of each of them.
+const RECAP_CHARS: usize = 700;
+
+/// The last turns in the window before the request under way (the last turn, left out), as a note
+/// for Claude; empty when there were none.
+fn recap(turns: &[Turn]) -> String {
+    let before = &turns[..turns.len().saturating_sub(1)];
+    let lines: Vec<String> = before[before.len().saturating_sub(RECAP_TURNS)..]
+        .iter()
+        .filter(|t| !t.text.trim().is_empty())
+        .map(|t| {
+            let text: String = t.text.trim().chars().take(RECAP_CHARS).collect();
+            format!("{}: {text}", if t.me { "User" } else { "You" })
+        })
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "[The conversation was restarted to save space; your tool results are gone. What was said just before:\n{}]\n",
+        lines.join("\n")
+    )
 }
 
 fn log(handle: &AppHandle, kind: &str, text: &str) {
@@ -809,7 +840,20 @@ fn report_json(report: &crate::Report) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_stop, yes_no};
+    use super::{is_stop, recap, yes_no, Turn};
+
+    #[test]
+    fn a_restarted_conversation_recalls_the_turns_before_the_request() {
+        let turn = |me, text: &str| Turn { me, text: text.into(), ..Turn::default() };
+        assert_eq!(recap(&[turn(true, "Yes, please.")]), "");
+        let r = recap(&[
+            turn(true, "Publish and review."),
+            turn(false, "It's live. Should I also update the Hebrew page?"),
+            turn(true, "Yes, please."),
+        ]);
+        assert!(r.contains("User: Publish and review.\nYou: It's live. Should I also update the Hebrew page?"));
+        assert!(!r.contains("Yes, please."), "the request under way is sent on its own");
+    }
 
     #[test]
     fn stop_said_alone_stops() {
