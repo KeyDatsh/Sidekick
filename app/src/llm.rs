@@ -148,7 +148,11 @@ pub(crate) fn call(auth: &Auth, body: &Value) -> Result<Value, String> {
                     .headers()
                     .get("retry-after")
                     .and_then(|v| v.to_str().ok()?.parse().ok());
+                let headers = resp.headers().clone();
                 let reply: Value = resp.body_mut().read_json().unwrap_or(Value::Null);
+                if status == 200 {
+                    crate::limits::record(|name| Some(headers.get(name)?.to_str().ok()?.to_owned()), &reply["usage"]);
+                }
                 match status {
                     200 => return Ok(reply),
                     429 | 500.. => (api_error(auth, status, &reply), wait),

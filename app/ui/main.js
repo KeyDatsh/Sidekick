@@ -1315,6 +1315,14 @@ const views = {
           'Outlook: Settings → Calendar → Shared calendars → Publish → ICS. A spoken heads-up comes 5 minutes before each event.',
           h('textarea', { value: s.calendar_urls, rows: 2, placeholder: 'https://calendar.google.com/calendar/ical/…/basic.ics',
             onchange: (e) => { s.calendar_urls = e.target.value; save(); } })),
+        section('Limits', 'The deck shows Claude Code\'s plan limits (5 hours and the week) and the Claude API\'s rate limits. ' +
+          'Claude Code gives its limits only to its status line, so Sidekick becomes that command: your current status line still shows ' +
+          '(Sidekick runs it), and your Claude Code settings are backed up first. Pro, Max and Ultra plans only.',
+          h('div.row', {},
+            h('span.grow', {}, deck.status?.limits?.connected ? 'Connected to Claude Code.' : 'Not connected.'),
+            deck.status?.limits?.connected
+              ? h('button.ghost', { onclick: act(async () => { await call('disconnect_claude_limits'); toast('Your previous status line is back', true); }) }, 'Disconnect')
+              : h('button', { onclick: act(async () => { await call('connect_claude_limits'); toast('Connected: limits show after Claude Code\'s next reply', true); }) }, 'Connect Claude Code'))),
         section('Jira and mail', 'Your open Jira issues show in Inbox. New unread mail is read by Claude, and what asks you to do something becomes a suggested task to add or dismiss. ' +
           'Mail is only read, never marked read or changed. Tokens and passwords are kept in Windows Credential Manager.',
           inboxSettings(s, save)),

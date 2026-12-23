@@ -210,6 +210,10 @@ The app is Tauri v2 with a plain-JS UI (`ui/main.js`, `ui/style.css`). The backe
 
 **Stage 10 — Calendar module: done (2026-12-23).** The deck's new Calendar module shows a week (‹ › to move) of every calendar from its private iCal link (Google Calendar: Settings → the calendar → Integrate calendar → secret address). Each event shows its time, place and calendar, with "Join" for its Google Meet / Zoom / Teams call (from the event's conference field, place or description), "Prepare" (the assistant briefs on what relates to it) and "+ Mission" (adds it to that day). The home Timeline opens it. Read only: nothing is changed in the calendar.
 
+**Stage 11 — Limits panel: done (2026-12-23).** `src/limits.rs`. On the deck's home:
+- **Claude Code plan:** the 5-hour and weekly limits (used % and reset time). Claude Code gives them only to its status line (`rate_limits` in the status line's input), so "Connect" makes `sidekick.exe --statusline` that command: it saves the limits to `claude_limits.json` in the data folder and prints the user's previous status line (run as it was) or "5h N% · week N%". Claude Code's settings are backed up first; "Disconnect" (Config → Limits) puts the old line back. Pro, Max and Ultra plans only; the numbers update while Claude Code is in use.
+- **Claude API:** requests and input/output tokens left a minute, from the `anthropic-ratelimit-*` headers of Sidekick's own requests, and Sidekick's requests and tokens today.
+
 The redesign brief is complete. Not verified by ear or live: the cues, the scheduled briefing and shutdown, and the protocols Meeting prep, Debrief and Shutdown.
 
 ## Open design questions

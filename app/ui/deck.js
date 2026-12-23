@@ -111,6 +111,7 @@ function deckShell() {
   s.systems = h('div');
   s.activity = h('div');
   s.inbox = h('div');
+  s.limits = h('div');
   s.inboxPanel = hudPanel('', 'Inbox', null, s.inbox);
   s.core = coreElement();
   s.caption = h('div.core-caption');
@@ -140,6 +141,7 @@ function deckShell() {
     h('div.deck-body', {}, s.left, s.center,
       h('div.deck-side.right', {},
         hudPanel('', 'Operations · Claude Code', null, s.ops),
+        hudPanel('', 'Limits', null, s.limits),
         s.inboxPanel,
         hudPanel('', 'Systems', null, s.systems),
         hudPanel('grow-panel', 'Activity', null, s.activity))),
@@ -491,6 +493,55 @@ function paintStatus() {
     h('div.sys-line', {}, h('span.meter-label', {}, 'Voice'), h(`span.sys-value${v.error ? '.bad' : ''}`, { title: v.note }, voice)),
     h('div.sys-line', {}, h('span.meter-label', {}, 'Meeting'),
       h(`span.sys-value${meeting.status.running ? '.on' : ''}`, {}, meeting.status.running ? 'Live subtitles' : 'Off'))));
+  if (st) paintLimits(st.limits, meter);
+}
+
+// Claude Code's plan limits (through its status line) and the API's, from Sidekick's own requests.
+function paintLimits(l, meter) {
+  const now = new Date();
+  const resets = (iso) => {
+    const d = new Date(iso);
+    const sameDay = d.toDateString() === now.toDateString();
+    return sameDay ? `resets ${clockText(d)}` : `resets ${d.toLocaleDateString('en', { weekday: 'short' })} ${clockText(d)}`;
+  };
+  // A window whose reset has passed since Claude Code last said is empty again.
+  const win = (label, w) => {
+    if (!w) return null;
+    const over = new Date(w.resets_at) <= now;
+    const used = over ? 0 : Math.round(w.used_percentage);
+    return h('div.limit', { title: over ? 'Reset since Claude Code last reported' : resets(w.resets_at) },
+      meter(label, used), h('span.limit-note', {}, over ? 'reset' : resets(w.resets_at)));
+  };
+  const c = l.claude;
+  const short = (n) => (n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
+  const bucket = (label, b) => {
+    if (!b || !b.limit || b.remaining === null || b.remaining === undefined) return null;
+    const used = Math.round((100 * (b.limit - b.remaining)) / b.limit);
+    const row = meter(label, used, short(b.remaining));
+    row.title = `${b.remaining.toLocaleString('en')} of ${b.limit.toLocaleString('en')} left a minute${b.reset ? `; full again at ${clockText(new Date(b.reset))}` : ''}`;
+    return row;
+  };
+  const a = l.api;
+  const t = l.today;
+  deck.shell.limits.replaceChildren(h('div.meters', {},
+    h('div.limit-head', {}, h('span', {}, 'Claude Code plan'), c && h('span.dim', {}, ago(c.at))),
+    c && win('5 h', c.five_hour),
+    c && win('Week', c.seven_day),
+    !c && l.connected && h('span.hud-empty', {}, 'Shows after Claude Code\'s next reply (Pro, Max or Ultra plans).'),
+    !l.connected && h('div.limit-connect', {},
+      h('span.hud-empty', {}, 'Claude Code gives its limits to its status line.'),
+      h('button.hud-btn.small', {
+        title: 'Makes Sidekick Claude Code\'s status line (your current one keeps showing; Config → Limits undoes it)',
+        onclick: () => invoke('connect_claude_limits').then(() => toast('Connected: limits show after Claude Code\'s next reply', true), (e) => toast(String(e))),
+      }, 'Connect')),
+    h('div.limit-head', {}, h('span', {}, 'Claude API · left'), a && h('span.dim', {}, ago(a.at))),
+    a && bucket('Requests', a.requests),
+    a && bucket('Input', a.input_tokens),
+    a && bucket('Output', a.output_tokens),
+    a && !a.requests.limit && !a.input_tokens.limit && h('span.hud-empty', {}, 'This sign-in reports no rate limits.'),
+    !a && h('span.hud-empty', {}, 'Limits show after Sidekick\'s next request to Claude.'),
+    h('div.sys-line', {}, h('span.meter-label', {}, 'Today'),
+      h('span.sys-value', {}, t.requests ? `${t.requests} req · ${short(t.input_tokens)} in · ${short(t.output_tokens)} out` : 'No requests'))));
 }
 
 // While the deck is open: readings each second, and the clock.

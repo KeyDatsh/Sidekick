@@ -558,3 +558,10 @@ button.icon.on { background: rgba(255,255,255,.08); color: #fff; }
 .cal-time { min-width: 92px; font-size: 12.5px; color: #9fd4ea; }
 .hud.clickable { cursor: pointer; }
 .hud.clickable:hover { border-color: rgba(79,216,255,.5); }
+/* Limits panel */
+.limit-head { display: flex; justify-content: space-between; font: 600 11px Rajdhani, 'Segoe UI', sans-serif; letter-spacing: .14em; text-transform: uppercase; color: #9fd4ea; margin-top: 4px; }
+.limit-head .dim { letter-spacing: 0; text-transform: none; font-weight: 400; }
+.limit { display: flex; flex-direction: column; gap: 1px; }
+.limit-note { font-size: 11px; color: #7fa9bd; padding-left: 2px; }
+.limit-connect { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.hud-btn.small { padding: 3px 10px; font-size: 11px; }
