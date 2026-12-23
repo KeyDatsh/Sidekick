@@ -35,7 +35,7 @@ function svg(tag, attrs, ...children) {
 
 // The Core, drawn in 3D on a canvas: an armillary sphere. In the middle a glass sphere with a nucleus
 // and a net of neurons that signals run through; around it thin rings on several levels and in many
-// planes, one on each level (each a whole thin line), each passing behind the sphere and in
+// planes, one on each level (each a flat ribbon), each passing behind the sphere and in
 // front of it, drawn as fine glowing tubes that dim with depth. It sways, turns towards the pointer (--tilt-x/--tilt-y, deck.js coreTilt) and takes
 // the colour of --core-rgb. How it moves follows the `state-…` class of the deck or the HUD block:
 // standing by, thinking, working (a burst at each step: the element's stepAt), speaking (a burst from
@@ -59,8 +59,7 @@ const CORE_STATE = {
 };
 // The rings, one on each level (radius r, in sphere radii), each in its own plane: tilted by `a` about
 // x and turned by `b` about the vertical axis; `spin`: turns a second about their own centre at
-// standing by. Each is one whole line (a `dash`: [pieces a turn, share drawn], or `dots`: dots a
-// turn, would break it up). `width` in pixels at 1x; `alt`: Mix's rose.
+// standing by. Each is a flat ribbon `band` wide (in sphere radii, 0.07 if not given); `alt`: Mix's rose.
 const RINGS = [
   { r: 1.22, a: 1.15, b: 0.3, spin: 0.2, width: 1.3, alpha: 0.85 },
   { r: 1.42, a: -0.55, b: 1.2, spin: -0.12, width: 1.5, alpha: 0.85, alt: true },
@@ -264,6 +263,9 @@ function coreSphere(el) {
           });
           return;
         }
+        // A flat ribbon `band` wide: wide where it faces us, a thin line where it turns edge on.
+        const half = (o.band || 0.07) / 2;
+        const edge = (rr) => ({ ...o, r: rr });
         const steps = 96;
         const runs = 6;
         for (let run = 0; run < runs; run++) {
@@ -271,20 +273,23 @@ function coreSphere(el) {
           const mid = ringPoint(o, ((from + steps / runs / 2) / steps) * Math.PI * 2 + shift, n);
           if ((mid[2] >= 0) !== near) continue;
           const d = depthOf(mid[2]);
-          ctx.beginPath();
-          let open = false;
+          const outer = []; const inner = [];
           for (let i = from; i <= from + steps / runs; i++) {
-            const u = i / steps;
-            const on = !o.dash || ((u * o.dash[0]) % 1) < o.dash[1];
-            if (!on) { open = false; continue; }
-            const [px, py] = project(ringPoint(o, u * Math.PI * 2 + shift, n));
-            if (open) ctx.lineTo(px, py); else { ctx.moveTo(px, py); open = true; }
+            const ang = (i / steps) * Math.PI * 2 + shift;
+            outer.push(project(ringPoint(edge(o.r + half), ang, n)));
+            inner.push(project(ringPoint(edge(o.r - half), ang, n)));
           }
-          ctx.strokeStyle = col(c, o.alpha * d * 0.22 * flash);
-          ctx.lineWidth = dpr * o.width * 3.2;
-          ctx.stroke();
+          ctx.beginPath();
+          outer.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+          for (let i = inner.length - 1; i >= 0; i--) ctx.lineTo(inner[i][0], inner[i][1]);
+          ctx.closePath();
+          ctx.fillStyle = col(c, o.alpha * d * 0.38 * flash);
+          ctx.fill();
           ctx.strokeStyle = col(bright, o.alpha * d * flash);
-          ctx.lineWidth = Math.max(0.6, dpr * o.width);
+          ctx.lineWidth = Math.max(0.6, dpr * 0.8);
+          ctx.beginPath();
+          outer.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+          inner.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
           ctx.stroke();
         }
       });
