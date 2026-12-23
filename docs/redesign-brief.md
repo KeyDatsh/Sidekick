@@ -216,6 +216,8 @@ The app is Tauri v2 with a plain-JS UI (`ui/main.js`, `ui/style.css`). The backe
 
 **Stage 12 — Air raid alerts, Poltava district: done (2026-12-23).** `src/alerts.rs`, every 30 seconds, from siren.pp.ua/api/v3/alerts (public, no token). Only Полтавський район counts (or the whole oblast when it is alerted as one), and only the red level (the siren); yellow is listed, not announced. The deck's right column starts with an "Air raid" panel (red and pulsing during an alert: since when, how long, the threat, today's count and total time); the HUD shows a red pod first, in every mode. When an alert starts or ends Sidekick chimes and says so (not in the Off mode). Today's alerts are kept in `air_alerts.json`.
 
+**Stage 13 — A small HUD: done (2026-12-23).** At the user's request the HUD's status is one small block: the Jarvis core (the deck's animated core, small, in the mode's colour, reacting to listening and questions), the mode, and an air raid icon for Poltava district (green: no alert, yellow: a lesser danger, red and blinking: the siren, grey: not read yet). No missions, no clock, no event line, no alert pod. The assistant, protocol, reminder and mail-suggestion pods still appear only while they matter.
+
 The redesign brief is complete. Not verified by ear or live: the cues, the scheduled briefing and shutdown, and the protocols Meeting prep, Debrief and Shutdown.
 
 ## Open design questions

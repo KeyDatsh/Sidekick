@@ -575,6 +575,24 @@ button.icon.on { background: rgba(255,255,255,.08); color: #fff; }
 .hud.air-on { border-color: rgba(255,90,90,.75); box-shadow: 0 0 18px rgba(255,60,60,.25) inset; animation: air-pulse 2s ease-in-out infinite; }
 .hud-figure.alarm { color: #ff5a5a; }
 @keyframes air-pulse { 50% { box-shadow: 0 0 28px rgba(255,60,60,.45) inset; } }
-.pod.air-alert { --pod-line: rgba(255,90,90,.85); --accent: #ff5a5a; }
-.pod.air-alert .pod-label { color: #ff8a8a; }
-.pod.air-alert .pod-mark { border-color: #ff5a5a; background: rgba(255,90,90,.35); }
+/* The HUD's small status block: the core, the mode, the air raid icon */
+.tasks { --core: #4fd8ff; --core-rgb: 79, 216, 255; }
+.tasks[data-mode="focus"] { --core: #b48cff; --core-rgb: 180, 140, 255; }
+.tasks[data-mode="meeting"] { --core: #4fe3c1; --core-rgb: 79, 227, 193; }
+.tasks[data-mode="off"] { --core: #8fb0c4; --core-rgb: 143, 176, 196; }
+.tasks[data-mode="chill"], .tasks[data-mode="mix"] { --core: #ff7ad9; --core-rgb: 255, 122, 217; }
+.pod.status.state-authorize { --core: #ffb547; --core-rgb: 255, 181, 71; }
+.pod.status.state-listening { --core: #ff6b5e; --core-rgb: 255, 107, 94; }
+.pod.status.compact { width: auto; align-self: flex-start; gap: 12px; padding: 8px 14px 8px 10px; }
+.tasks[data-corner$="right"] .pod.status.compact { align-self: flex-end; }
+.core.hud { --size: 46px; }
+.core.hud .core-wave { display: none; }
+.core.hud .core-centre { box-shadow: 0 0 16px rgba(var(--core-rgb), .5); }
+.pod.status.compact .pod-mode { font-size: 13px; color: var(--core); }
+.air-icon { display: inline-flex; width: 26px; height: 26px; }
+.air-icon svg { width: 100%; height: 100%; }
+.air-icon.green { color: #4fe39a; }
+.air-icon.yellow { color: #ffcf3f; filter: drop-shadow(0 0 4px rgba(255,207,63,.6)); }
+.air-icon.red { color: #ff4d4d; filter: drop-shadow(0 0 6px rgba(255,77,77,.8)); animation: air-blink 1s ease-in-out infinite; }
+.air-icon.unknown { color: #6f8796; }
+@keyframes air-blink { 50% { opacity: .35; } }
