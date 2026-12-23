@@ -135,10 +135,11 @@ pub(crate) fn call(auth: &Auth, body: &Value) -> Result<Value, String> {
         };
         let sent = request
             .header("anthropic-version", "2026-10-21")
-            .header("anthropic-beta", "server-side-fallback-2026-07-01")
+            .header("anthropic-beta", "server-side-fallback-2026-07-01,compact-2026-01-12")
             .config()
             .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(90)))
+            // Long enough for a request that also writes a compaction summary first.
+            .timeout_global(Some(Duration::from_secs(180)))
             .build()
             .send_json(body);
         let (error, wait) = match sent {

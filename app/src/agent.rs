@@ -26,8 +26,17 @@ use crate::{db::iso, llm, pc, protocols, today, tts, App};
 const MODEL: &str = "claude-opus-5-6";
 /// Rounds of tool calls in one request before giving up: a loop that long is stuck.
 const MAX_ROUNDS: usize = 16;
-/// Messages kept: older turns are dropped whole when a conversation grows past this.
-const MAX_MESSAGES: usize = 60;
+/// Input tokens at which the API replaces the older part of the conversation with a summary
+/// (server-side compaction; the API's minimum is 50,000).
+const COMPACT_AT: u64 = 100_000;
+/// How the summary is written. The default prompt can make Claude call a tool instead, as the tools
+/// are in the request.
+const COMPACT_INSTRUCTIONS: &str = "Summarize the transcript inside <summary></summary> tags, so that you \
+can carry on the conversation from the summary alone. Keep: what the user wants and why, what has been \
+done and what is left, names, file names, windows, pages and numbers that matter, and above all your \
+last reply and any question or offer in it that the user has not answered yet, word for word, so that \
+a short answer such as \"yes, please\" keeps its meaning. Leave out values that the system prompt says \
+not to reveal. Do not call any tools while writing this summary; respond with text only.";
 /// Turns shown in the windows.
 const MAX_TURNS: usize = 40;
 /// How long a question waits for "yes" or "no".
@@ -418,12 +427,9 @@ fn now_line() -> String {
 fn ask(handle: &AppHandle, auth: &llm::Auth, text: &str) -> Result<Turn, String> {
     let app = handle.state::<App>();
     log(handle, "request", text);
+    // A long conversation does not start over: the API compacts it (see COMPACT_AT).
     let mut messages = lock(&app.assistant.conversation).clone();
-    // A long conversation starts over: cutting its beginning off would make the API refuse the rest.
-    if messages.len() > MAX_MESSAGES {
-        messages.clear();
-    }
-    // A conversation started over (too long, refused, or its last request failed) still knows what
+    // A conversation started over (refused, or its last request failed) still knows what
     // was just said: the turns in the window go in front, so "yes, please" keeps its meaning.
     let earlier = recap(&view(handle).turns);
     let with_recap = json!({ "role": "user", "content": format!("{}\n{earlier}{text}", now_line()) });
@@ -433,14 +439,25 @@ fn ask(handle: &AppHandle, auth: &llm::Auth, text: &str) -> Result<Turn, String>
     let tools = tools();
     let mut fresh = messages.len() == 1;
     let mut steps = vec![];
+    // Input tokens of the request: [sent uncached, read from the cache, written to the cache].
+    let mut tokens = [0u64; 3];
     for _ in 0..MAX_ROUNDS {
         stopped()?;
         let body = json!({
             "model": MODEL,
             "max_tokens": 16000,
-            "system": SYSTEM,
+            // The tools and the system prompt never change: cached on their own, they stay cached
+            // when a compaction changes everything after them.
+            "system": [{ "type": "text", "text": SYSTEM, "cache_control": { "type": "ephemeral" } }],
             "tools": tools,
             "messages": messages,
+            // Each round resends the conversation: cached up to its end, the next round reads it back.
+            "cache_control": { "type": "ephemeral" },
+            "context_management": { "edits": [{
+                "type": "compact_20260112",
+                "trigger": { "type": "input_tokens", "value": COMPACT_AT },
+                "instructions": COMPACT_INSTRUCTIONS,
+            }] },
             "fallbacks": "default",
             "output_config": { "effort": "low" },
         });
@@ -454,14 +471,24 @@ fn ask(handle: &AppHandle, auth: &llm::Auth, text: &str) -> Result<Turn, String>
             }
             other => other?,
         };
+        let usage = &reply["usage"];
+        for (n, key) in tokens.iter_mut().zip(["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]) {
+            *n += usage[key].as_u64().unwrap_or(0);
+        }
         let mut content = reply["content"].clone();
         // After a refusal the API goes on with a fallback model: what came before its `fallback` block
         // is the refused model's and must not be sent back. The block itself stays.
         if let Some(blocks) = content.as_array_mut() {
             if let Some(i) = blocks.iter().position(|b| b["type"] == "fallback") {
-                blocks.drain(..i);
+                // A summary written before the refusal stays: it stands for the conversation.
+                let mut n = 0;
+                blocks.retain(|b| {
+                    n += 1;
+                    n > i || b["type"] == "compaction"
+                });
             }
         }
+        let compacted = compacted(&content);
         let blocks: Vec<Value> = content.as_array().cloned().unwrap_or_default();
         for b in blocks.iter().filter(|b| b["type"] == "server_tool_use") {
             let label = if b["name"] == "web_fetch" { "Read a web page" } else { "Searched the web" };
@@ -469,6 +496,11 @@ fn ask(handle: &AppHandle, auth: &llm::Auth, text: &str) -> Result<Turn, String>
             steps.push(label.to_owned());
         }
         messages.push(json!({ "role": "assistant", "content": content }));
+        if compacted {
+            // The API ignores everything before the summary: keep only the summary onwards.
+            log(handle, "compacted", "the earlier conversation was replaced with a summary");
+            messages.drain(..messages.len() - 1);
+        }
         match reply["stop_reason"].as_str() {
             Some("tool_use") => {
                 let mut results = vec![];
@@ -503,12 +535,22 @@ fn ask(handle: &AppHandle, auth: &llm::Auth, text: &str) -> Result<Turn, String>
                     None => (text.trim().to_owned(), String::new()),
                 };
                 log(handle, "reply", &en);
+                let [fresh_in, read, written] = tokens;
+                log(handle, "usage", &format!("input {fresh_in}, from cache {read}, to cache {written}"));
                 *lock(&app.assistant.conversation) = messages;
                 return Ok(Turn { me: false, text: en, uk, steps, error: false });
             }
         }
     }
     Err("I could not finish that in a reasonable number of steps. Try putting it another way.".into())
+}
+
+/// Whether an assistant message's content holds a compaction summary. One without a summary
+/// (`content: null`) compacted nothing.
+fn compacted(content: &Value) -> bool {
+    content.as_array().is_some_and(|blocks| {
+        blocks.iter().any(|b| b["type"] == "compaction" && b["content"].as_str().is_some_and(|s| !s.is_empty()))
+    })
 }
 
 /// Turns shown in front of a conversation that started over.
@@ -840,7 +882,15 @@ fn report_json(report: &crate::Report) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_stop, recap, yes_no, Turn};
+    use super::{compacted, is_stop, recap, yes_no, Turn};
+    use serde_json::json;
+
+    #[test]
+    fn only_a_compaction_block_with_a_summary_compacts() {
+        assert!(compacted(&json!([{ "type": "compaction", "content": "Summary: ..." }, { "type": "text", "text": "Hi" }])));
+        assert!(!compacted(&json!([{ "type": "compaction", "content": null }])));
+        assert!(!compacted(&json!([{ "type": "text", "text": "Hi" }])));
+    }
 
     #[test]
     fn a_restarted_conversation_recalls_the_turns_before_the_request() {
