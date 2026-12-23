@@ -28,6 +28,17 @@ pub struct Event {
     pub all_day: bool,
     pub title: String,
     pub location: String,
+    /// The video call to join (Google Meet, Zoom, Teams), when the event has one.
+    pub link: String,
+    /// The calendar's name, as its feed gives it.
+    pub calendar: String,
+}
+
+/// One day of the week view.
+#[derive(Serialize)]
+pub struct Day {
+    pub day: NaiveDate,
+    pub events: Vec<Event>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -37,6 +48,9 @@ struct Raw {
     all_day: bool,
     title: String,
     location: String,
+    description: String,
+    conference: String,
+    calendar: String,
     rrule: String,
     exdates: Vec<NaiveDateTime>,
     /// Set on an occurrence moved or cancelled: the original start it replaces.
@@ -83,16 +97,31 @@ fn time(params: &str, value: &str) -> Option<(NaiveDateTime, bool)> {
     Some((naive, false))
 }
 
+/// The first video-call address in `text`: Google Meet, Zoom, Teams or Webex.
+fn meeting_link(text: &str) -> Option<String> {
+    const HOSTS: [&str; 5] = ["meet.google.com/", "zoom.us/", "teams.microsoft.com/", "teams.live.com/", "webex.com/"];
+    text.split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '(' | ')' | ','))
+        .map(|w| w.trim_end_matches(['.', ';']))
+        .find(|w| w.starts_with("https://") && HOSTS.iter().any(|h| w.contains(h)))
+        .map(str::to_owned)
+}
+
 fn parse(text: &str) -> Vec<Raw> {
     let mut events = vec![];
     let mut current: Option<Raw> = None;
+    let mut calendar = String::new();
     for line in unfold(text) {
         match line.trim_end() {
             "BEGIN:VEVENT" => current = Some(Raw::default()),
             "END:VEVENT" => events.extend(current.take()),
             _ => {}
         }
-        let Some(ev) = current.as_mut() else { continue };
+        let Some(ev) = current.as_mut() else {
+            if let Some(name) = line.strip_prefix("X-WR-CALNAME:") {
+                calendar = unescape(name.trim());
+            }
+            continue;
+        };
         let Some((key, value)) = line.split_once(':') else { continue };
         let (name, params) = key.split_once(';').unwrap_or((key, ""));
         match name {
@@ -105,6 +134,8 @@ fn parse(text: &str) -> Vec<Raw> {
             "DTEND" => ev.end = time(params, value).map(|(t, _)| t),
             "SUMMARY" => ev.title = unescape(value),
             "LOCATION" => ev.location = unescape(value),
+            "DESCRIPTION" => ev.description = unescape(value),
+            "X-GOOGLE-CONFERENCE" | "X-MICROSOFT-SKYPETEAMSMEETINGURL" => ev.conference = value.trim().to_owned(),
             "RRULE" => ev.rrule = value.to_owned(),
             "UID" => ev.uid = value.to_owned(),
             "STATUS" => ev.cancelled = value.trim() == "CANCELLED",
@@ -112,6 +143,9 @@ fn parse(text: &str) -> Vec<Raw> {
             "EXDATE" => ev.exdates.extend(value.split(',').filter_map(|v| time(params, v).map(|(t, _)| t))),
             _ => {}
         }
+    }
+    for e in &mut events {
+        e.calendar.clone_from(&calendar);
     }
     events
 }
@@ -211,7 +245,20 @@ fn on_day(raw: &[Raw], day: NaiveDate) -> Vec<Event> {
             if s.date() != day || e.cancelled || e.exdates.contains(&s) || overridden {
                 continue;
             }
-            events.push(Event { start: s, end: s + length, all_day: e.all_day, title: e.title.clone(), location: e.location.clone() });
+            let link = Some(e.conference.clone())
+                .filter(|c| c.starts_with("https://"))
+                .or_else(|| meeting_link(&e.location))
+                .or_else(|| meeting_link(&e.description))
+                .unwrap_or_default();
+            events.push(Event {
+                start: s,
+                end: s + length,
+                all_day: e.all_day,
+                title: e.title.clone(),
+                location: e.location.clone(),
+                link,
+                calendar: e.calendar.clone(),
+            });
         }
     }
     events.sort_by_key(|e| (!e.all_day, e.start));
@@ -270,6 +317,16 @@ pub fn events(app: &App, day: NaiveDate) -> Result<Vec<Event>, String> {
     Ok(all)
 }
 
+/// `days` days of every calendar from `from`. An error only when no calendar could be read.
+pub fn days(app: &App, from: NaiveDate, days: u64) -> Result<Vec<Day>, String> {
+    (0..days)
+        .map(|i| {
+            let day = from + Days::new(i);
+            events(app, day).map(|events| Day { day, events })
+        })
+        .collect()
+}
+
 /// Timed events starting within the next `minutes`, for the heads-up before a meeting.
 pub fn starting_soon(app: &App, minutes: i64) -> Vec<Event> {
     let now = Local::now().naive_local();
@@ -315,6 +372,19 @@ END:VCALENDAR\r\n";
         let call = day("2026-12-23");
         assert_eq!(call[0].title, "Call with Frank");
         assert_eq!(call[0].end - call[0].start, chrono::Duration::hours(1));
+    }
+
+    #[test]
+    fn the_video_call_and_the_calendar_name_are_found() {
+        let ics = "BEGIN:VCALENDAR\r\nX-WR-CALNAME:Work\r\nBEGIN:VEVENT\r\nUID:m\r\nDTSTART:20261223T130000Z\r\n\
+SUMMARY:Sync\r\nDESCRIPTION:Agenda\\nJoin: https://us02web.zoom.us/j/123?pwd=x.\\nThanks\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:g\r\nDTSTART:20261223T150000Z\r\nSUMMARY:Review\r\nX-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij\r\n\
+DESCRIPTION:-::~:~::-\\nJoin with Google Meet: https://meet.google.com/abc-defg-hij\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let day = on_day(&parse(ics), "2026-12-23".parse().unwrap());
+        assert_eq!(day[0].link, "https://us02web.zoom.us/j/123?pwd=x");
+        assert_eq!(day[1].link, "https://meet.google.com/abc-defg-hij");
+        assert_eq!(day[0].calendar, "Work");
+        assert_eq!(meeting_link("see https://example.com"), None);
     }
 
     #[test]

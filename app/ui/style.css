@@ -546,3 +546,15 @@ button.icon.on { background: rgba(255,255,255,.08); color: #fff; }
 .pod.suggested { border-color: rgba(255,181,71,.45); }
 .pod.suggested .pod-label { color: var(--amber); }
 .tasks.covered #app { visibility: hidden; }
+/* Calendar module */
+.cal-list { gap: 10px; overflow-y: auto; min-height: 0; flex: 1; padding-right: 4px; }
+.cal-day { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border: 1px solid rgba(79,216,255,.14); background: rgba(4,12,18,.5); }
+.cal-day.today { border-color: rgba(79,216,255,.45); }
+.cal-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; letter-spacing: .04em; padding-bottom: 2px; }
+.cal-day.today .cal-head b { color: var(--accent); }
+.cal-event { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid rgba(255,255,255,.05); }
+.cal-event.past { opacity: .5; }
+.cal-event.live .cal-time { color: var(--accent); }
+.cal-time { min-width: 92px; font-size: 12.5px; color: #9fd4ea; }
+.hud.clickable { cursor: pointer; }
+.hud.clickable:hover { border-color: rgba(79,216,255,.5); }

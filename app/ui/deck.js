@@ -8,7 +8,7 @@
 
 // Modules of the deck, in the order of the top bar. 'deck' is the home: the Core and the conversation.
 const DECK_NAV = [
-  ['deck', 'Deck'], ['tasks', 'Missions'], ['inbox', 'Inbox'], ['report', 'Debrief'], ['notes', 'Memory'],
+  ['deck', 'Deck'], ['tasks', 'Missions'], ['inbox', 'Inbox'], ['calendar', 'Calendar'], ['report', 'Debrief'], ['notes', 'Memory'],
   ['transcript', 'Transcript'], ['meeting', 'Meeting'], ['settings', 'Config'],
 ];
 const HOME_VIEWS = ['deck', 'start'];
@@ -292,7 +292,11 @@ function timelinePanel() {
     c?.error && h('span.hud-empty', {}, c.error),
     c && !c.error && !next.length && !allDay.length && h('span.hud-empty', {}, 'Nothing else on the calendar today.'),
     !c && h('span.hud-empty', {}, 'Reading the calendar…'));
-  return hudPanel('', 'Timeline · 24 h', clockText(now), bar, ticks, list);
+  const panel = hudPanel('', 'Timeline · 24 h', clockText(now), bar, ticks, list);
+  panel.classList.add('clickable');
+  panel.title = 'Open the calendar';
+  panel.onclick = () => go('calendar');
+  return panel;
 }
 
 let calendarLoading = false;

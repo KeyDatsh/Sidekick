@@ -208,6 +208,8 @@ The app is Tauri v2 with a plain-JS UI (`ui/main.js`, `ui/style.css`). The backe
 - Fixed a refresh loop between the deck and the other windows.
 - Tested on test data: the classification (a task with its project; a digest is not a task), the automatic check, Add and Dismiss, the HUD pod, Config. Real Jira, Gmail and Outlook accounts are not tested yet.
 
+**Stage 10 — Calendar module: done (2026-12-23).** The deck's new Calendar module shows a week (‹ › to move) of every calendar from its private iCal link (Google Calendar: Settings → the calendar → Integrate calendar → secret address). Each event shows its time, place and calendar, with "Join" for its Google Meet / Zoom / Teams call (from the event's conference field, place or description), "Prepare" (the assistant briefs on what relates to it) and "+ Mission" (adds it to that day). The home Timeline opens it. Read only: nothing is changed in the calendar.
+
 The redesign brief is complete. Not verified by ear or live: the cues, the scheduled briefing and shutdown, and the protocols Meeting prep, Debrief and Shutdown.
 
 ## Open design questions

@@ -1071,6 +1071,73 @@ const views = {
     ];
   },
 
+  calendar() {
+    const today = ui.snap.today;
+    const monday = addDays(today, -((date(today).getDay() + 6) % 7));
+    const from = ui.calFrom || monday;
+    const cal = ui.cal;
+    // A week is read again when another is asked for, or after 5 minutes (the server keeps the feeds 10).
+    if (!ui.calLoading && (!cal || cal.from !== from || Date.now() - cal.at > 5 * 60e3)) {
+      ui.calLoading = true;
+      invoke('calendar_week', { from })
+        .then((days) => (ui.cal = { from, at: Date.now(), days, error: null }),
+          (e) => (ui.cal = { from, at: Date.now(), days: [], error: String(e) }))
+        .finally(() => { ui.calLoading = false; if (ui.view === 'calendar') draw(); });
+    }
+    const shown = cal && cal.from === from ? cal : null;
+    const time = (iso) => iso.slice(11, 16);
+    const now = new Date();
+    const move = (days) => () => { ui.calFrom = addDays(from, days); draw(); };
+    const prepare = (e) => act(async () => {
+      const place = e.location ? ` (${e.location})` : '';
+      await invoke('ask_assistant', { text: `Prepare me for the meeting “${e.title}” on ${dayName(e.start.slice(0, 10))} at ${time(e.start)}${place}. ` +
+        'Search the notes, tasks and projects for what relates to it (its words, the client\'s name), then tell me in at most five short ' +
+        'spoken sentences what I should know going in. Do not ask me anything.' });
+      toast('The assistant is preparing the brief', true);
+    });
+    const mission = (e, day) => act(async () => {
+      const at = e.all_day ? '' : ` at ${time(e.start)}`;
+      await call('add_task', { title: e.title, body: [`Calendar: ${dayShort(day)}${at}`, e.location, e.link].filter(Boolean).join('\n'), project: null, day });
+      toast(`Added to the missions of ${dayName(day)}`, true);
+    });
+    const service = (url) => [['meet.google', 'Meet'], ['zoom.us', 'Zoom'], ['teams.', 'Teams'], ['webex', 'Webex']].find(([k]) => url.includes(k))?.[1] || '';
+    const row = (e, day) => {
+      // A video-call address as the place reads as its service.
+      const place = /^https?:\/\//.test(e.location.trim()) ? service(e.location) : e.location;
+      const end = new Date(e.end);
+      const start = new Date(e.start);
+      const state = e.all_day ? '' : end < now ? '.past' : start <= now ? '.live' : '';
+      return h(`div.cal-event${state}`, {},
+        h('span.cal-time.mono', {}, e.all_day ? 'All day' : `${time(e.start)}–${time(e.end)}`),
+        h('div.grow.col', { style: 'gap:2px;min-width:0' },
+          h('b.clip', { title: e.title }, e.title || '(no title)'),
+          (place || e.calendar) && h('span.dim.clip', { title: e.location }, [place, e.calendar].filter(Boolean).join(' · '))),
+        e.link && end >= now && h('button', { onclick: act(() => call('open_link', { url: e.link })), title: e.link }, `Join ${service(e.link)}`.trim()),
+        !e.all_day && end >= now && h('button.ghost', { onclick: prepare(e), title: 'The assistant briefs you on what relates to it' }, 'Prepare'),
+        day >= today && h('button.ghost', { onclick: mission(e, day), title: 'Add it to that day\'s missions' }, '+ Mission'));
+    };
+    const last = addDays(from, 6);
+    const range = `${dayShort(from)} – ${dayShort(last)} ${date(last).toLocaleString('en', { month: 'short' })}`;
+    let body;
+    if (!shown) body = h('div.muted', { style: 'padding:14px 0' }, 'Reading the calendars…');
+    else if (shown.error) body = h('div.muted', { style: 'padding:14px 0' }, shown.error);
+    else body = shown.days.map((d) => h(`section.cal-day${d.day === today ? '.today' : ''}`, {},
+      h('div.cal-head', {}, h('b', {}, dayName(d.day)),
+        h('span.dim', {}, d.events.length ? `${d.events.length} event${d.events.length > 1 ? 's' : ''}` : 'Free')),
+      d.events.map((e) => row(e, d.day))));
+    return [
+      h('div.row', {},
+        h('button.ghost', { onclick: move(-7), title: 'The week before' }, '‹'),
+        h('b', { style: 'min-width:170px;text-align:center' }, range),
+        h('button.ghost', { onclick: move(7), title: 'The week after' }, '›'),
+        from !== monday && h('button.ghost', { onclick: () => { ui.calFrom = null; draw(); } }, 'This week'),
+        h('span.grow'),
+        ui.calLoading && shown && h('span.dim', {}, 'Updating…'),
+        h('button.ghost', { onclick: () => go('settings'), title: 'Calendar links are set in Config → Calendar' }, 'Calendars')),
+      h('div.col.cal-list', {}, body),
+    ];
+  },
+
   notes() {
     const q = (ui.noteQuery || '').toLowerCase().split(/\s+/).filter(Boolean);
     const notes = ui.snap.notes.filter((n) => q.every((w) => `${n.title}\n${n.body}`.toLowerCase().includes(w)));
@@ -1243,7 +1310,8 @@ const views = {
             })),
             h('span.grow'),
             h('button.ghost', { onclick: act(async () => { await call('update_work_items'); toast('Work items updated', true); }) }, 'Update work items now'))),
-        section('Calendar', 'Private iCal links, one per line. Google: calendar settings → “Secret address in iCal format”. ' +
+        section('Calendar', 'Private iCal links, one per line; the Calendar module shows them by week. Google Calendar: calendar.google.com → ' +
+          '⚙ Settings → under “Settings for my calendars” the calendar → Integrate calendar → “Secret address in iCal format” (each calendar has its own). ' +
           'Outlook: Settings → Calendar → Shared calendars → Publish → ICS. A spoken heads-up comes 5 minutes before each event.',
           h('textarea', { value: s.calendar_urls, rows: 2, placeholder: 'https://calendar.google.com/calendar/ical/…/basic.ics',
             onchange: (e) => { s.calendar_urls = e.target.value; save(); } })),
