@@ -70,13 +70,19 @@ pub fn after_wake(text: &str) -> Option<String> {
         + if command.trim_end().ends_with('?') { "?" } else { "" })
 }
 
-pub fn run(models: &Path, mic: &Source, tx: Sender<Event>, rx: Receiver<Event>) -> Res<()> {
+pub fn run(models: &Path, mic: &Source, lang: &str, tx: Sender<Event>, rx: Receiver<Event>) -> Res<()> {
     send(Msg::Loading);
     let missing: Vec<&str> = speech::VOICE.into_iter().filter(|f| !models.join(f).exists()).collect();
     if !missing.is_empty() {
         return Err(format!("Missing in {}: {}", models.display(), missing.join(", ")).into());
     }
     let mut speech = Speech::load(models, false)?;
+    speech.prefer = match lang {
+        "uk" => Some(speech::Lang::Uk),
+        "en" => Some(speech::Lang::En),
+        _ => None,
+    };
+    eprintln!("voice: language {lang}");
     let capture = open(mic, &tx, Event::Mic)?;
     drop(tx);
     eprintln!("voice: microphone {} at {} Hz", capture.device, capture.rate);

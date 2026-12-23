@@ -37,6 +37,9 @@ pub struct Speech {
     vad_path: String,
     /// Words to expect, as Whisper's initial prompt: names it would otherwise spell by ear.
     pub vocab: String,
+    /// Voice commands: the language the user speaks. Its reading is the command, the other one only a
+    /// hint for the assistant. None: the more confident reading wins.
+    pub prefer: Option<Lang>,
     /// None in voice mode: commands are not translated.
     en_uk: Option<Translator<Tokenizer>>,
     uk_en: Option<Translator<Tokenizer>>,
@@ -66,6 +69,7 @@ impl Speech {
             vad,
             vad_path: path(VAD),
             vocab: String::new(),
+            prefer: None,
             en_uk: if translate { Some(translator(EN_UK)?) } else { None },
             uk_en: if translate { Some(translator(UK_EN)?) } else { None },
         };
@@ -102,13 +106,21 @@ impl Speech {
     /// The more likely reading of a command, and the other one when it says something different:
     /// the assistant can tell from the context which was meant.
     pub fn readings(&mut self, audio: &[f32]) -> Res<(String, String)> {
-        let (en, en_score) = self.run(audio, Lang::En)?;
-        let (uk, uk_score) = self.run(audio, Lang::Uk)?;
+        let audio = louder(audio);
+        let (en, en_score) = self.run_command(&audio, Lang::En)?;
+        let (uk, uk_score) = self.run_command(&audio, Lang::Uk)?;
         eprintln!("voice: en {en_score:.2} «{en}», uk {uk_score:.2} «{uk}»");
-        // Ukrainian heard as English comes out transliterated ("Słuchaj, tam kłodpracuje"):
-        // letters English does not have mean the English reading is wrong, whatever its score.
-        let english = !en.chars().any(|c| c.is_alphabetic() && !c.is_ascii());
-        let (text, other) = if english && en_score >= uk_score { (en, uk) } else { (uk, en) };
+        let (text, other) = match self.prefer {
+            // The user's language, unless it heard nothing at all.
+            Some(Lang::Uk) => if uk.is_empty() || is_hallucination(&uk) { (en, uk) } else { (uk, en) },
+            Some(Lang::En) => if en.is_empty() || is_hallucination(&en) { (uk, en) } else { (en, uk) },
+            None => {
+                // Ukrainian heard as English comes out transliterated ("Tepar vy dajte zadaci"): letters
+                // English does not have mean the English reading is wrong, whatever its score.
+                let english = !en.chars().any(|c| c.is_alphabetic() && !c.is_ascii());
+                if english && en_score >= uk_score { (en, uk) } else { (uk, en) }
+            }
+        };
         if is_hallucination(&text) {
             return Ok((String::new(), String::new()));
         }
@@ -120,8 +132,17 @@ impl Speech {
         Ok((text, other))
     }
 
+    /// A command: the silence around it dropped in both languages, as Whisper invents words for it.
+    fn run_command(&mut self, audio: &[f32], lang: Lang) -> Res<(String, f32)> {
+        self.run_with(audio, lang, true)
+    }
+
     /// The text and how sure Whisper was of it: the mean log probability of its tokens.
     fn run(&mut self, audio: &[f32], lang: Lang) -> Res<(String, f32)> {
+        self.run_with(audio, lang, lang == Lang::Uk)
+    }
+
+    fn run_with(&mut self, audio: &[f32], lang: Lang, vad: bool) -> Res<(String, f32)> {
         let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         p.set_language(Some(if lang == Lang::En { "en" } else { "uk" }));
         p.set_no_timestamps(true);
@@ -135,7 +156,7 @@ impl Speech {
         p.set_print_progress(false);
         p.set_print_realtime(false);
         p.set_print_timestamps(false);
-        if lang == Lang::Uk {
+        if vad {
             p.set_vad_model_path(Some(&self.vad_path));
             p.enable_vad(true);
         }
@@ -171,6 +192,14 @@ impl Speech {
         };
         Ok(out.into_iter().next().map(|r| r.0).unwrap_or_default())
     }
+}
+
+/// A quiet recording raised to a normal level: Whisper hears a far or quiet microphone badly and fills
+/// what it cannot hear with subtitle lines. At most 12 times louder, so noise stays noise.
+pub fn louder(audio: &[f32]) -> Vec<f32> {
+    let peak = audio.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    let gain = if peak > 1e-4 { (0.7 / peak).clamp(1.0, 12.0) } else { 1.0 };
+    audio.iter().map(|s| (s * gain).clamp(-1.0, 1.0)).collect()
 }
 
 /// Whisper's output without what it adds to non-speech: bracketed notes and lone punctuation.
@@ -210,7 +239,15 @@ pub fn clean(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean, is_hallucination};
+    use super::{clean, is_hallucination, louder};
+
+    #[test]
+    fn a_quiet_recording_is_raised_but_noise_is_not_blown_up() {
+        let quiet = louder(&[0.07, -0.035]);
+        assert!((quiet[0] - 0.7).abs() < 1e-4 && (quiet[1] + 0.35).abs() < 1e-4);
+        assert_eq!(louder(&[0.9, -0.5]), vec![0.9, -0.5], "loud enough already");
+        assert!((louder(&[0.001])[0] - 0.012).abs() < 1e-6, "at most 12 times");
+    }
 
     #[test]
     fn subtitle_lines_from_silence_are_dropped() {

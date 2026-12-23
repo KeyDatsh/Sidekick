@@ -1279,6 +1279,10 @@ const views = {
           h('label.row', {}, h('input', { type: 'checkbox', checked: s.sound_cues, onchange: (e) => { s.sound_cues = e.target.checked; save(); } }),
             'Sound cues: when listening starts and ends, a question waits, a protocol finishes, the mode changes'),
           s.voice && h(`span.note${ui.snap.voice.error ? '.bad-text' : '.dim'}`, {}, ui.snap.voice.note || 'Starting…'),
+          h('label.col', {}, 'I speak to the assistant in',
+            h('select', { onchange: (e) => { s.voice_language = e.target.value; save(); } },
+              [['uk', 'Ukrainian (English names and words still work)'], ['en', 'English'], ['auto', 'Both: the surer reading wins']]
+                .map(([v, label]) => h('option', { value: v, selected: s.voice_language === v }, label)))),
           h('div.row', {},
             h('label.col.grow', {}, 'The assistant’s voice',
               h('select', { onchange: (e) => { s.tts_voice = e.target.value; save(); } },

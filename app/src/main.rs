@@ -139,6 +139,8 @@ struct Settings {
     voice_effect: u8,
     /// Short sounds when listening starts and ends, a question waits, a protocol ends.
     sound_cues: bool,
+    /// The language voice commands are spoken in: "uk", "en", or "auto" (both, the surer reading wins).
+    voice_language: String,
     /// When the morning briefing runs by itself on work days, HH:MM; empty: never.
     briefing_time: String,
     /// When Sidekick offers to shut down for the day on work days, HH:MM; empty: never.
@@ -183,6 +185,7 @@ impl Settings {
             tts_voice: get("tts_voice", tts::VOICES[0]),
             voice_effect: get("voice_effect", "40").parse().unwrap_or(40),
             sound_cues: get("sound_cues", "1") == "1",
+            voice_language: get("voice_language", "uk"),
             briefing_time: get("briefing_time", ""),
             shutdown_time: get("shutdown_time", ""),
         }
@@ -668,7 +671,7 @@ pub(crate) fn set_clipboard(text: &str) -> Result<(), String> {
 fn apply_voice(handle: &AppHandle, settings: &Settings) {
     if settings.voice {
         let models = models_dir(&handle.state::<App>());
-        if let Err(e) = voice::start(handle, models, &settings.mic_device, settings.wake_word) {
+        if let Err(e) = voice::start(handle, models, &settings.mic_device, &settings.voice_language, settings.wake_word) {
             eprintln!("voice: {e}");
         }
     } else {
@@ -920,9 +923,12 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Cmd<
     db.set_setting("chats_export_weekly", if settings.chats_export_weekly { "1" } else { "0" }).map_err(err)?;
     db.set_setting("tts_voice", &settings.tts_voice).map_err(err)?;
     db.set_setting("voice_effect", &settings.voice_effect.min(100).to_string()).map_err(err)?;
+    let language = if ["uk", "en", "auto"].contains(&settings.voice_language.as_str()) { settings.voice_language.as_str() } else { "uk" };
+    let language_changed = Settings::load(&db).voice_language != language;
+    db.set_setting("voice_language", language).map_err(err)?;
     let voice_changed = {
         let old = Settings::load(&db);
-        old.voice != settings.voice || old.wake_word != settings.wake_word || old.mic_device != settings.mic_device.trim()
+        language_changed || old.voice != settings.voice || old.wake_word != settings.wake_word || old.mic_device != settings.mic_device.trim()
     };
     db.set_setting("voice", if settings.voice { "1" } else { "0" }).map_err(err)?;
     db.set_setting("wake_word", if settings.wake_word { "1" } else { "0" }).map_err(err)?;
@@ -936,8 +942,8 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Cmd<
     }
     tts::configure(models_dir(&app), &settings.tts_voice, settings.voice_effect);
     if voice_changed {
-        // A new microphone needs a new worker.
-        if old.mic_device != mic {
+        // A new microphone or language needs a new worker.
+        if old.mic_device != mic || language_changed {
             voice::stop(&handle);
         }
         let mut s = settings.clone();

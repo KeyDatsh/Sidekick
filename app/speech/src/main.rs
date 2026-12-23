@@ -98,10 +98,12 @@ struct Args {
     call: Source,
     mic: Source,
     voice: bool,
+    /// Voice commands: the language to trust first ("uk", "en"), or "auto".
+    lang: String,
 }
 
 fn args() -> Option<Args> {
-    let mut a = Args { models: PathBuf::new(), call: Source::Speakers, mic: Source::Mic(String::new()), voice: false };
+    let mut a = Args { models: PathBuf::new(), call: Source::Speakers, mic: Source::Mic(String::new()), voice: false, lang: "auto".into() };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
         match flag.as_str() {
@@ -109,6 +111,7 @@ fn args() -> Option<Args> {
             "--mic" => a.mic = Source::Mic(it.next()?),
             "--mic-wav" => a.mic = Source::Files(vec![it.next()?.into()]),
             "--voice" => a.voice = true,
+            "--lang" => a.lang = it.next()?,
             "--wav" => a.call = Source::Files(it.by_ref().map(PathBuf::from).collect()),
             _ => return None,
         }
@@ -141,7 +144,7 @@ fn main() {
         }
         std::process::exit(0);
     });
-    let result = if args.voice { voice::run(&args.models, &args.mic, tx, rx) } else { run(&args, tx, rx) };
+    let result = if args.voice { voice::run(&args.models, &args.mic, &args.lang, tx, rx) } else { run(&args, tx, rx) };
     if let Err(e) = result {
         eprintln!("{e}");
         send(Msg::Error { message: &e.to_string() });

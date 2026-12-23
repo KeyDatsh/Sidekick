@@ -76,7 +76,7 @@ fn send(inner: &mut Inner, line: &str) -> bool {
 }
 
 /// Starts the worker if it is not running. `wake`: listen for "Jarvis".
-pub fn start(handle: &AppHandle, models: PathBuf, mic: &str, wake: bool) -> Result<(), String> {
+pub fn start(handle: &AppHandle, models: PathBuf, mic: &str, language: &str, wake: bool) -> Result<(), String> {
     let app = handle.state::<App>();
     let mut inner = app.voice.lock();
     inner.wake = wake;
@@ -85,7 +85,7 @@ pub fn start(handle: &AppHandle, models: PathBuf, mic: &str, wake: bool) -> Resu
         return Ok(());
     }
     let mut command = Command::new(crate::meeting::worker_path()?);
-    command.arg("--models").arg(&models).arg("--voice");
+    command.arg("--models").arg(&models).arg("--voice").arg("--lang").arg(language);
     if !mic.trim().is_empty() {
         command.arg("--mic").arg(mic.trim());
     }
