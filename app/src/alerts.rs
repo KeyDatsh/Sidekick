@@ -1,7 +1,7 @@
-//! Air raid alerts in Poltava region, for the deck and the HUD.
+//! Air raid alerts in Poltava district (Полтавський район), for the deck and the HUD.
 //!
-//! Two public feeds, no token: ubilling.net.ua/aerialalerts (the oblast's state and when it changed) and
-//! siren.pp.ua/api/v3/alerts (which districts, which threat, red or yellow). Checked every 30 seconds.
+//! From siren.pp.ua/api/v3/alerts, a public feed with no token, every 30 seconds: whether the district
+//! (or the whole oblast) is under an alert, the threat, red or yellow, and since when.
 //! When an alert starts or ends Sidekick chimes and says so (not in the Off mode), and keeps today's
 //! alerts in a small file to count them.
 
@@ -19,10 +19,9 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::App;
 
 const EVERY: Duration = Duration::from_secs(30);
-const OBLAST: &str = "Полтавська область";
-const OBLAST_EN: &str = "Poltava region";
-const DISTRICTS: [&str; 4] = ["Полтавський район", "Кременчуцький район", "Миргородський район", "Лубенський район"];
-const UBILLING: &str = "https://ubilling.net.ua/aerialalerts/";
+/// The places whose alerts count: the district, and the oblast when it is alerted as a whole.
+const PLACES: [&str; 2] = ["Полтавський район", "Полтавська область"];
+const PLACE_EN: &str = "Poltava district";
 const SIREN: &str = "https://siren.pp.ua/api/v3/alerts";
 const LOG_FILE: &str = "air_alerts.json";
 
@@ -59,7 +58,7 @@ pub struct View {
 static VIEW: Mutex<Option<View>> = Mutex::new(None);
 
 pub fn view() -> View {
-    VIEW.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| View { region: OBLAST_EN.into(), ..View::default() })
+    VIEW.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| View { region: PLACE_EN.into(), ..View::default() })
 }
 
 fn get(url: &str) -> Result<Value, String> {
@@ -75,27 +74,20 @@ fn get(url: &str) -> Result<Value, String> {
         .map_err(|e| e.to_string())
 }
 
-/// The oblast's state from ubilling: on or off, and since when.
-fn oblast(feed: &Value) -> Option<(bool, String)> {
-    let s = &feed["states"][OBLAST];
-    let since = s["changed"].as_str().unwrap_or_default().replacen(' ', "T", 1);
-    Some((s["alertnow"].as_bool()?, since))
-}
-
 fn title(s: &str) -> String {
     let lower = s.to_lowercase().replace('_', " ");
     let mut c = lower.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
-/// The oblast's districts under an alert, from siren.pp.ua.
+/// The places under an alert.
 fn districts(feed: &Value) -> Vec<District> {
     let Some(regions) = feed.as_array() else { return vec![] };
     regions
         .iter()
         .filter(|r| {
             let name = r["regionName"].as_str().unwrap_or_default();
-            name == OBLAST || DISTRICTS.contains(&name)
+            PLACES.contains(&name)
         })
         .filter_map(|r| {
             let alerts = r["activeAlerts"].as_array().filter(|a| !a.is_empty())?;
@@ -108,8 +100,29 @@ fn districts(feed: &Value) -> Vec<District> {
         .collect()
 }
 
+/// When the earliest red level still on began (local, ISO).
+fn started(feed: &Value) -> Option<String> {
+    feed.as_array()?
+        .iter()
+        .filter(|r| PLACES.contains(&r["regionName"].as_str().unwrap_or_default()))
+        .flat_map(|r| r["activeAlerts"].as_array().cloned().unwrap_or_default())
+        .flat_map(|a| a["activeAlertLevels"].as_array().cloned().unwrap_or_default())
+        .filter(|l| l["alertLevel"].as_str() == Some("Red"))
+        .filter_map(|l| chrono::DateTime::parse_from_rfc3339(l["createdAt"].as_str()?).ok())
+        .min()
+        .map(|t| t.with_timezone(&Local).naive_local().format("%Y-%m-%dT%H:%M:%S").to_string())
+}
+
 fn now() -> String {
     Local::now().naive_local().format("%Y-%m-%dT%H:%M:%S").to_string()
+}
+
+fn last_end() -> String {
+    std::fs::read_to_string(log_path())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<Alert>>(&t).ok())
+        .and_then(|l| l.last().map(|a| a.end.clone()))
+        .unwrap_or_default()
 }
 
 fn log_path() -> std::path::PathBuf {
@@ -124,6 +137,12 @@ fn log(active: bool, since: &str) -> Vec<Alert> {
     // An alert going on since yesterday counts today too.
     list.retain(|a| a.start.starts_with(&today) || a.end.is_empty() || a.end.starts_with(&today));
     let open = list.last().is_some_and(|a| a.end.is_empty());
+    // The feed may give an earlier start than the one first logged.
+    if let (true, true, Some(a)) = (active, open, list.last_mut()) {
+        if !since.is_empty() && since < a.start.as_str() {
+            a.start = since.to_owned();
+        }
+    }
     if active && !open {
         list.push(Alert { start: if since.is_empty() { now() } else { since.to_owned() }, end: String::new() });
     } else if !active && open {
@@ -140,22 +159,29 @@ fn log(active: bool, since: &str) -> Vec<Alert> {
 
 fn check(handle: &AppHandle) {
     let before = view().active;
-    let (state, siren) = (get(UBILLING), get(SIREN));
-    let districts = siren.as_ref().map(districts).unwrap_or_default();
-    let found = state.as_ref().ok().and_then(oblast);
-    // When ubilling is down, the districts still tell whether there is an alert.
-    let (active, since, error) = match (&found, &siren) {
-        (Some((on, since)), _) => (Some(*on || !districts.is_empty()), since.clone(), String::new()),
-        (None, Ok(_)) => (Some(!districts.is_empty()), view().since, String::new()),
-        (None, Err(e)) => (before, view().since, format!("Alerts: {e}")),
+    let previous = view();
+    let (active, since, districts, error) = match get(SIREN) {
+        Ok(feed) => {
+            let districts = districts(&feed);
+            // Red is the siren; yellow, a lesser danger, is listed but does not count as an alert.
+            let on = districts.iter().any(|d| d.level == "Red");
+            let since = match (on, before) {
+                (true, _) => started(&feed).unwrap_or_else(|| if before == Some(true) { previous.since.clone() } else { now() }),
+                // The all clear: now, as seen. At start-up, the end of the last alert logged, if any.
+                (false, Some(true)) => now(),
+                (false, Some(false)) => previous.since.clone(),
+                (false, None) => last_end(),
+            };
+            (Some(on), since, districts, String::new())
+        }
+        Err(e) => (before, previous.since.clone(), previous.districts.clone(), format!("Alerts: {e}")),
     };
-    let since = if active != before && before.is_some() && since.is_empty() { now() } else { since };
     let today = match active {
         Some(on) => log(on, &since),
         None => view().today,
     };
     *VIEW.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some(View { region: OBLAST_EN.into(), active, since, districts, today, checked: now(), error });
+        Some(View { region: PLACE_EN.into(), active, since, districts, today, checked: now(), error });
     // Said only on a change seen while running: not at start-up.
     if let (Some(was), Some(is)) = (before, active) {
         if was != is {
@@ -170,7 +196,7 @@ fn announce(handle: &AppHandle, on: bool) {
         return;
     }
     crate::cues::play(crate::cues::Cue::Alert);
-    crate::tts::say(if on { "Air raid alert in Poltava region." } else { "All clear in Poltava region." });
+    crate::tts::say(if on { "Air raid alert in Poltava district." } else { "All clear in Poltava district." });
 }
 
 pub fn start(handle: AppHandle) {
@@ -195,16 +221,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_oblast_and_its_districts_are_read() {
-        let ub = json!({ "states": { "Полтавська область": { "alertnow": true, "changed": "2026-12-23 13:06:43" } } });
-        assert_eq!(oblast(&ub), Some((true, "2026-12-23T13:06:43".into())));
+    fn only_poltava_district_counts() {
         let siren = json!([
             { "regionName": "Полтавський район", "regionType": "District", "activeAlerts": [
-                { "type": "AIR", "activeAlertLevels": [{ "alertLevel": "Red" }] }] },
-            { "regionName": "Лубенський район", "regionType": "District", "activeAlerts": [] },
+                { "type": "AIR", "activeAlertLevels": [{ "alertLevel": "Red", "createdAt": "2026-12-23T11:06:43Z" }] }] },
+            { "regionName": "Миргородський район", "regionType": "District", "activeAlerts": [{ "type": "AIR" }] },
             { "regionName": "Харківський район", "regionType": "District", "activeAlerts": [{ "type": "AIR" }] }
         ]);
         assert_eq!(districts(&siren), vec![District { name: "Полтавський район".into(), threats: vec!["Air".into()], level: "Red".into() }]);
+        assert!(started(&siren).is_some());
+        assert!(districts(&json!([{ "regionName": "Полтавський район", "activeAlerts": [] }])).is_empty());
         assert_eq!(title("URBAN_FIGHTS"), "Urban fights");
     }
 

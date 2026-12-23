@@ -113,7 +113,7 @@ function deckShell() {
   s.inbox = h('div');
   s.limits = h('div');
   s.alerts = h('div');
-  s.alertsPanel = hudPanel('', 'Air raid · Poltava region', null, s.alerts);
+  s.alertsPanel = hudPanel('', 'Air raid · Poltava district', null, s.alerts);
   s.inboxPanel = hudPanel('', 'Inbox', null, s.inbox);
   s.core = coreElement();
   s.caption = h('div.core-caption');
@@ -517,7 +517,7 @@ function paintAlerts(a) {
       h('b', {}, on ? 'Air raid alert' : 'No alert'),
       since && h('span.dim', {}, `${on ? 'since' : 'all clear since'} ${clockText(since)}${since.toDateString() === new Date().toDateString() ? '' : ` ${since.toLocaleDateString('en', { day: 'numeric', month: 'short' })}`}` +
         (on ? ` · ${mins(Math.max(0, Math.round((Date.now() - since) / 60_000)))}` : ''))),
-    a.districts.map((d) => h(`div.air-district${d.level === 'Red' ? '.red' : ''}`, {}, h('span', {}, d.name), h('span.dim', {}, d.threats.join(', ')))),
+    a.districts.map((d) => h(`div.air-district${d.level === 'Red' ? '.red' : ''}`, {}, h('span', {}, d.name), h('span.dim', {}, `${d.level === 'Red' ? '' : 'Yellow · '}${d.threats.join(', ')}`))),
     h('div.sys-line', {}, h('span.meter-label', {}, 'Today'),
       h('span.sys-value', {}, a.today.length ? `${a.today.length} alert${a.today.length > 1 ? 's' : ''} · ${mins(total)}` : 'No alerts')),
     a.error && a.active !== null && h('span.hud-empty', {}, a.error)));

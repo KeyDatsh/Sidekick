@@ -128,7 +128,7 @@ function alertPod() {
   const since = a.since ? a.since.slice(11, 16) : '';
   return hudPod('air-alert', h('div.pod-label', {}, `Air raid alert · ${a.region}`),
     since && h('div.pod-say', {}, `Since ${since}`),
-    a.districts.map((d) => h('div.pod-mission', {}, h('span.pod-mark'), h('span.pod-text', {}, d.name), h('span.pod-project', {}, d.threats.join(', ')))));
+    a.districts.filter((d) => d.level === 'Red').map((d) => h('div.pod-mission', {}, h('span.pod-mark'), h('span.pod-text', {}, d.name), h('span.pod-project', {}, d.threats.join(', ')))));
 }
 
 function suggestionsPod() {
