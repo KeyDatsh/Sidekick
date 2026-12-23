@@ -571,7 +571,8 @@ fn run(handle: &AppHandle, name: &str, input: &Value) -> (String, Result<Value, 
                     return Err("The title is empty".to_owned());
                 }
                 let details = input["details"].as_str().unwrap_or_default();
-                app.db().update_task(id, title, details, valid_project(input["project_id"].as_i64())).map_err(err)?;
+                let project = valid_project(input["project_id"].as_i64()); // before app.db(): it locks the database too
+                app.db().update_task(id, title, details, project).map_err(err)?;
                 Ok(json!("ok"))
             });
             ("Edited a task".into(), result)
@@ -604,7 +605,8 @@ fn run(handle: &AppHandle, name: &str, input: &Value) -> (String, Result<Value, 
                     return Err("The title is empty".to_owned());
                 }
                 let text = input["text"].as_str().unwrap_or_default();
-                let id = app.db().add_note(&title, text, valid_project(input["project_id"].as_i64())).map_err(err)?;
+                let project = valid_project(input["project_id"].as_i64()); // before app.db(): it locks the database too
+                let id = app.db().add_note(&title, text, project).map_err(err)?;
                 Ok(json!({ "note_id": id }))
             })();
             (format!("Saved a note: {title}"), result)
