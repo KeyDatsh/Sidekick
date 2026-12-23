@@ -218,6 +218,8 @@ The app is Tauri v2 with a plain-JS UI (`ui/main.js`, `ui/style.css`). The backe
 
 **Stage 13 — A small HUD: done (2026-12-23).** At the user's request the HUD's status is one small block: the Jarvis core (the deck's animated core, small, in the mode's colour, reacting to listening and questions), the mode, and an air raid icon for Poltava district (green: no alert, yellow: a lesser danger, red and blinking: the siren, grey: not read yet). No missions, no clock, no event line, no alert pod. The assistant, protocol, reminder and mail-suggestion pods still appear only while they matter.
 
+**Stage 14 — HUD mail and a better alert icon: done (2026-12-23).** The HUD no longer shows the tasks suggested from mail. Instead its block shows an envelope with the number of unread messages in the inboxes (Gmail + Outlook, counted at each check with IMAP `UNSEEN`), and for a minute after new mail comes in a "New mail" pod lists up to three (subject and sender), with a chime in work, mix and chill. The air raid icon is a shield: green with a tick, yellow with "!", red with a missile and a pulsing ring, grey while not read yet.
+
 The redesign brief is complete. Not verified by ear or live: the cues, the scheduled briefing and shutdown, and the protocols Meeting prep, Debrief and Shutdown.
 
 ## Open design questions

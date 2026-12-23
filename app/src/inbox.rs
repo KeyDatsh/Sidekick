@@ -80,6 +80,17 @@ pub struct Status {
     pub checking: bool,
     /// The Outlook sign-in waiting for the user: the code to type and where.
     pub outlook_code: Option<DeviceCode>,
+    /// Unread messages in the inboxes, at the last check.
+    pub unread: usize,
+    /// The mail that came in at the last check, for the HUD's notice, and when (Unix ms).
+    pub arrived: Vec<Arrived>,
+    pub arrived_at: i64,
+}
+
+#[derive(Serialize, Clone)]
+pub struct Arrived {
+    pub sender: String,
+    pub subject: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -177,8 +188,9 @@ fn check(handle: &AppHandle) {
     let _ = handle.emit("changed", ());
     let settings = Settings::load(&handle.state::<App>().db());
     let jira = jira_check(&settings);
-    let gmail = mail_check(handle, "gmail", &settings);
-    let outlook = mail_check(handle, "outlook", &settings);
+    let (mut unread, mut arrived) = (0, vec![]);
+    let gmail = mail_check(handle, "gmail", &settings, &mut unread, &mut arrived);
+    let outlook = mail_check(handle, "outlook", &settings, &mut unread, &mut arrived);
     let new = classify(handle, &settings);
     let _ = handle.state::<App>().db().prune_mail();
     set_status(|s| {
@@ -187,15 +199,20 @@ fn check(handle: &AppHandle) {
         s.outlook = outlook;
         s.checked = Local::now().format("%H:%M").to_string();
         s.checking = false;
+        s.unread = unread;
+        if !arrived.is_empty() {
+            s.arrived = arrived.clone();
+            s.arrived_at = Local::now().timestamp_millis();
+        }
     });
     CHECKING.store(false, Relaxed);
-    if new > 0 {
+    if new > 0 || !arrived.is_empty() {
         notify(handle, new);
     }
     let _ = handle.emit("changed", ());
 }
 
-/// A chime and the HUD's pod, unless the user asked for quiet (focus, a meeting, off duty).
+/// A chime for new mail or new suggested tasks, unless the user asked for quiet (focus, a meeting, off duty).
 fn notify(handle: &AppHandle, new: usize) {
     let mode = crate::protocols::mode(&handle.state::<App>()).mode;
     if ["work", "mix", "chill"].contains(&mode.as_str()) {
@@ -310,7 +327,8 @@ impl imap::Authenticator for XOAuth2<'_> {
 }
 
 /// One account: fetches its new unread mail into the database. Returns the line for the settings.
-fn mail_check(handle: &AppHandle, account: &'static str, settings: &Settings) -> String {
+/// The account's state; adds what is unread to `unread` and the mail that came in to `arrived`.
+fn mail_check(handle: &AppHandle, account: &'static str, settings: &Settings, unread: &mut usize, arrived: &mut Vec<Arrived>) -> String {
     let (host, login) = match account {
         "gmail" => {
             let user = settings.gmail_address.trim().to_owned();
@@ -331,13 +349,16 @@ fn mail_check(handle: &AppHandle, account: &'static str, settings: &Settings) ->
     };
     let seen = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(account).cloned().unwrap_or_default();
     match fetch(host, &login, &seen) {
-        Ok((messages, uids)) => {
+        Ok((messages, uids, count)) => {
+            *unread += count;
             let app = handle.state::<App>();
             let db = app.db();
             let mut added = 0;
             for m in &messages {
                 if db.add_mail(account, m).unwrap_or(false) {
                     added += 1;
+                    let name = m.sender.split(" <").next().unwrap_or(&m.sender).trim_matches('"').to_owned();
+                    arrived.push(Arrived { sender: name, subject: m.subject.clone() });
                 }
             }
             SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).entry(account).or_default().extend(uids);
@@ -358,7 +379,8 @@ pub struct Fetched {
 }
 
 /// The unread mail of the last days not seen yet: the messages, and the UIDs looked at.
-fn fetch(host: &str, login: &Login, seen: &HashSet<u32>) -> Result<(Vec<Fetched>, Vec<u32>), String> {
+/// The new unread messages, their UIDs, and how many messages in the inbox are unread.
+fn fetch(host: &str, login: &Login, seen: &HashSet<u32>) -> Result<(Vec<Fetched>, Vec<u32>, usize), String> {
     let e = |e: imap::Error| e.to_string();
     let tls = native_tls::TlsConnector::new().map_err(|e| e.to_string())?;
     let client = imap::connect((host, 993), host, &tls).map_err(|e| format!("Cannot reach {host}: {e}"))?;
@@ -372,6 +394,7 @@ fn fetch(host: &str, login: &Login, seen: &HashSet<u32>) -> Result<(Vec<Fetched>
     })?;
     // EXAMINE: read only, nothing is marked read.
     session.examine("INBOX").map_err(e)?;
+    let unread = session.uid_search("UNSEEN").map_err(e)?.len();
     let since = (Local::now() - chrono::Duration::days(MAIL_DAYS)).format("%d-%b-%Y");
     let mut uids: Vec<u32> = session.uid_search(format!("UNSEEN SINCE {since}")).map_err(e)?.into_iter().collect();
     uids.sort_unstable_by(|a, b| b.cmp(a));
@@ -404,7 +427,7 @@ fn fetch(host: &str, login: &Login, seen: &HashSet<u32>) -> Result<(Vec<Fetched>
         }
     }
     let _ = session.logout();
-    Ok((out, uids))
+    Ok((out, uids, unread))
 }
 
 fn parse(raw: &[u8]) -> Option<Fetched> {

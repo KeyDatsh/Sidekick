@@ -589,10 +589,19 @@ button.icon.on { background: rgba(255,255,255,.08); color: #fff; }
 .core.hud .core-wave { display: none; }
 .core.hud .core-centre { box-shadow: 0 0 16px rgba(var(--core-rgb), .5); }
 .pod.status.compact .pod-mode { font-size: 13px; color: var(--core); }
-.air-icon { display: inline-flex; width: 26px; height: 26px; }
-.air-icon svg { width: 100%; height: 100%; }
-.air-icon.green { color: #4fe39a; }
-.air-icon.yellow { color: #ffcf3f; filter: drop-shadow(0 0 4px rgba(255,207,63,.6)); }
-.air-icon.red { color: #ff4d4d; filter: drop-shadow(0 0 6px rgba(255,77,77,.8)); animation: air-blink 1s ease-in-out infinite; }
+.air-icon { position: relative; display: inline-flex; width: 32px; height: 32px; flex: none; }
+.air-icon svg { width: 100%; height: 100%; overflow: visible; }
+.air-shield { fill: currentColor; fill-opacity: .16; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+.air-icon.green { color: #4fe39a; filter: drop-shadow(0 0 3px rgba(79,227,154,.45)); }
+.air-icon.yellow { color: #ffcf3f; filter: drop-shadow(0 0 5px rgba(255,207,63,.6)); }
+.air-icon.red { color: #ff4d4d; filter: drop-shadow(0 0 7px rgba(255,77,77,.85)); }
+.air-icon.red .air-shield { fill-opacity: .3; animation: air-glow 1.2s ease-in-out infinite; }
+.air-icon.red::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 2px solid #ff4d4d; animation: air-ring 1.6s ease-out infinite; }
 .air-icon.unknown { color: #6f8796; }
-@keyframes air-blink { 50% { opacity: .35; } }
+@keyframes air-glow { 50% { fill-opacity: .55; } }
+@keyframes air-ring { from { transform: scale(.7); opacity: .9; } to { transform: scale(1.5); opacity: 0; } }
+.mail-icon { position: relative; display: inline-flex; width: 28px; height: 28px; color: #9fd4ea; flex: none; }
+.mail-icon svg { width: 100%; height: 100%; }
+.mail-count { position: absolute; top: -5px; right: -8px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
+  background: #ff7a45; color: #fff; font: 600 10.5px/16px 'JetBrains Mono', Consolas, monospace; text-align: center; }
+.pod.new-mail .pod-label { color: #ffb08a; }
