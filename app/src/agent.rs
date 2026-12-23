@@ -371,6 +371,7 @@ fn tools() -> Value {
             &["protocol"]),
     ];
     tools.extend(pc::tools());
+    tools.extend(crate::inbox::tools());
     tools.push(json!({ "type": "web_search_20260318", "name": "web_search", "max_uses": 5 }));
     tools.push(json!({ "type": "web_fetch_20260318", "name": "web_fetch", "max_uses": 3 }));
     Value::Array(tools)
@@ -500,6 +501,9 @@ fn id_arg(input: &Value, key: &str) -> Result<i64, String> {
 /// Runs a tool: a label for the window and the result for Claude.
 fn run(handle: &AppHandle, name: &str, input: &Value) -> (String, Result<Value, String>) {
     if let Some(done) = pc::run(handle, name, input) {
+        return done;
+    }
+    if let Some(done) = crate::inbox::run(handle, name, input) {
         return done;
     }
     let state = handle.state::<App>();

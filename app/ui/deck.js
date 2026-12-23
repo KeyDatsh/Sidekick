@@ -8,7 +8,7 @@
 
 // Modules of the deck, in the order of the top bar. 'deck' is the home: the Core and the conversation.
 const DECK_NAV = [
-  ['deck', 'Deck'], ['tasks', 'Missions'], ['report', 'Debrief'], ['notes', 'Memory'],
+  ['deck', 'Deck'], ['tasks', 'Missions'], ['inbox', 'Inbox'], ['report', 'Debrief'], ['notes', 'Memory'],
   ['transcript', 'Transcript'], ['meeting', 'Meeting'], ['settings', 'Config'],
 ];
 const HOME_VIEWS = ['deck', 'start'];
@@ -110,6 +110,8 @@ function deckShell() {
   s.ops = h('div');
   s.systems = h('div');
   s.activity = h('div');
+  s.inbox = h('div');
+  s.inboxPanel = hudPanel('', 'Inbox', null, s.inbox);
   s.core = coreElement();
   s.caption = h('div.core-caption');
   s.home = h('div.home');
@@ -138,6 +140,7 @@ function deckShell() {
     h('div.deck-body', {}, s.left, s.center,
       h('div.deck-side.right', {},
         hudPanel('', 'Operations · Claude Code', null, s.ops),
+        s.inboxPanel,
         hudPanel('', 'Systems', null, s.systems),
         hudPanel('grow-panel', 'Activity', null, s.activity))),
     h('footer.cmdbar', {}, s.mini, h('span.prompt', { ariaHidden: 'true' }, '›'), s.input, s.hint,
@@ -166,6 +169,7 @@ function drawDeck(module) {
     s.module.replaceChildren(...module.filter(Boolean));
   }
   paintActivity();
+  paintInbox();
   paintCore();
   paintStatus();
   paintClock();
@@ -406,6 +410,36 @@ function paintCore() {
   const a = ui.snap.assistant;
   s.caption.textContent = STATE_LABEL[state];
   s.mini.title = STATE_LABEL[state];
+}
+
+// A task suggested from mail: what it is, where it came from, Add or Dismiss.
+function suggestionCard(m, full) {
+  return h('div.suggestion', {},
+    h('div.sug-title', { title: m.task_body }, m.task_title),
+    h('div.sug-from.clip', { title: `${m.sender} — ${m.subject}` }, `${m.sender.replace(/\s*<.*>$/, '')} · ${m.subject}`),
+    full && m.task_body && h('div.muted', { style: 'white-space:pre-wrap' }, m.task_body),
+    h('div.row', {},
+      h('button.hud-btn.ok', { onclick: act(async () => { await call('accept_suggestion', { id: m.id }); toast('Added to today’s missions', true); }) }, 'Add'),
+      h('button.hud-btn', { onclick: act(() => call('dismiss_suggestion', { id: m.id })) }, 'Dismiss'),
+      full && h('button.hud-btn', { onclick: act(() => call('open_link', { url: m.url })) }, 'Open mail')));
+}
+
+// Right column: tasks suggested from mail, and the Jira count. Hidden until something is set up.
+function paintInbox() {
+  const s = deck.shell;
+  const inbox = ui.snap.inbox;
+  const set = inbox.status.jira || inbox.status.gmail || inbox.status.outlook || inbox.suggestions.length || inbox.issues.length;
+  s.inboxPanel.style.display = set ? '' : 'none';
+  if (!set) return;
+  const head = s.inboxPanel.querySelector('.hud-head');
+  const figure = inbox.suggestions.length ? `${inbox.suggestions.length} to check` : '';
+  head.replaceChildren(h('span.hud-label', {}, 'Inbox'), figure && h('span.hud-figure.warn', {}, figure));
+  s.inbox.replaceChildren(h('div.inbox-home', {},
+    inbox.suggestions.slice(0, 2).map((m) => suggestionCard(m, false)),
+    inbox.suggestions.length > 2 && h('button.ghost.small', { onclick: () => { ui.inboxTab = 'suggested'; go('inbox'); } }, `+${inbox.suggestions.length - 2} more`),
+    h('button.inbox-line', { onclick: () => { ui.inboxTab = 'jira'; go('inbox'); } },
+      h('span', {}, 'Jira'), h('span.mono', {}, inbox.status.jira || 'not set up')),
+    !inbox.suggestions.length && h('span.hud-empty', {}, 'No mail to turn into tasks.')));
 }
 
 function paintActivity() {

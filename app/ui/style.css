@@ -526,3 +526,23 @@ button.icon.on { background: rgba(255,255,255,.08); color: #fff; }
 .tasks[data-mode="chill"] .pod-dot { background: radial-gradient(circle, #fff 0, #ff7ad9 45%, rgba(255,122,217,0) 75%); }
 .tasks[data-mode="mix"] .pod { --pod-line: rgba(255, 122, 217, .3); }
 .tasks[data-mode="mix"] .pod-ring circle:last-child { color: #ff7ad9; stroke: #ff7ad9; }
+
+/* Inbox: Jira and tasks suggested from mail (inbox.rs) */
+.inbox-home { display: flex; flex-direction: column; gap: 8px; }
+.suggestion { border: 1px solid rgba(255,181,71,.35); background: rgba(255,181,71,.05); padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+.sug-title { font-size: 13px; color: #fff; }
+.sug-from { font: 400 11px var(--mono); color: #9fb6c4; }
+.suggestion .row { gap: 6px; margin-top: 2px; }
+.hud-btn.ok { border-color: rgba(79,216,255,.6); color: #4fd8ff; }
+.hud-figure.warn { color: var(--amber); }
+.inbox-line { display: flex; justify-content: space-between; background: none; border: 0; border-top: 1px solid rgba(79,216,255,.12);
+  padding: 8px 0 0; color: #9fb6c4; font: 400 11px var(--mono); letter-spacing: .04em; text-transform: uppercase; cursor: pointer; }
+.inbox-line:hover { color: #fff; }
+.inbox-list { gap: 8px; overflow: auto; min-height: 0; }
+.inbox-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid rgba(79,216,255,.14); background: rgba(8,20,30,.5); }
+.inbox-row .clip { min-width: 0; }
+.tabs { gap: 6px; }
+.module .suggestion { padding: 12px 14px; }
+.pod.suggested { border-color: rgba(255,181,71,.45); }
+.pod.suggested .pod-label { color: var(--amber); }
+.tasks.covered #app { visibility: hidden; }

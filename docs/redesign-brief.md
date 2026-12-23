@@ -199,6 +199,15 @@ The app is Tauri v2 with a plain-JS UI (`ui/main.js`, `ui/style.css`). The backe
 - shown again, it keeps the view that was open;
 - the HUD hides while the window has focus (it would cover it).
 
+**Stage 9 — Jira and mail: done (2026-12-23).** `src/inbox.rs`, checked every 5 minutes (and "Check now"):
+- **Jira Cloud** (REST API, email + API token): the open issues assigned to the user, in the deck's new Inbox module; "+ Mission" adds one to today.
+- **Gmail** (IMAP, app password) and **Outlook** (IMAP with XOAUTH2: a device-code sign-in through an app the user registers in Azure). Unread mail of the last 3 days, read only (EXAMINE: nothing is marked read).
+- **Suggested tasks:** Claude reads new mail and picks what asks the user to do something, with a title, details and the project. They show in the HUD (a "From mail" pod), on the deck's home (an Inbox panel with Add / Dismiss) and in Inbox, with a chime in work, mix and chill. The assistant can list, add and dismiss them, and list and add Jira issues.
+- Secrets (Jira token, Gmail app password, Outlook sign-in) live in Windows Credential Manager. Mail is kept in the `mail` table for a month.
+- The HUD empties itself while the deck window is in front.
+- Fixed a refresh loop between the deck and the other windows.
+- Tested on test data: the classification (a task with its project; a digest is not a task), the automatic check, Add and Dismiss, the HUD pod, Config. Real Jira, Gmail and Outlook accounts are not tested yet.
+
 The redesign brief is complete. Not verified by ear or live: the cues, the scheduled briefing and shutdown, and the protocols Meeting prep, Debrief and Shutdown.
 
 ## Open design questions

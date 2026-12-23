@@ -24,6 +24,10 @@ cpal = "0.17"
 rtrb = "0.3"
 zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 chrono-tz = "0.10.4"
+imap = "2.4"
+native-tls = "0.2"
+mail-parser = "0.11"
+base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }

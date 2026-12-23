@@ -169,14 +169,29 @@ fn create_deck(app: &AppHandle, capture_visible: bool) -> Result<(), Box<dyn std
         }
         WindowEvent::Moved(_) | WindowEvent::Resized(_) => save_deck_rect(&handle, &w),
         // The HUD stays on top of everything: while the deck is in front it would cover it, and shows the same.
-        WindowEvent::Focused(focused) => {
-            if let Some(hud) = handle.get_webview_window(TASKS) {
-                let _ = if *focused { hud.hide() } else { hud.show() };
-            }
+        // Its page empties itself then; the window stays shown (a webview hidden and shown again may stop drawing).
+        // Focus events can come out of order (the webview's own after the window's): what counts is whether
+        // the deck is the foreground window, looked at now and once things have settled.
+        WindowEvent::Focused(_) => {
+            tell_hud(&handle);
+            let handle = handle.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                tell_hud(&handle);
+            });
         }
         _ => {}
     });
     Ok(())
+}
+
+/// Tells the HUD whether the deck is in front (it empties itself then).
+fn tell_hud(app: &AppHandle) {
+    let Some(deck) = app.get_webview_window(CONTROL) else { return };
+    let in_front = deck.is_visible().unwrap_or(false)
+        && !deck.is_minimized().unwrap_or(false)
+        && hwnd(&deck).is_ok_and(|h| unsafe { GetForegroundWindow() } == h);
+    let _ = app.emit_to(TASKS, "deck_focus", in_front);
 }
 
 /// Remembers whether the deck is maximised, and its place when it is not (a maximised or minimised
@@ -381,6 +396,7 @@ pub fn set_active(app: &AppHandle, active: bool, view: Option<&str>) {
         if ours && previous != 0 {
             let _ = unsafe { SetForegroundWindow(HWND(previous as _)) };
         }
+        let _ = app.emit_to(TASKS, "deck_focus", false);
         // Layout mode is set up from the control window: it ends with it.
         set_layout(app, false);
     }

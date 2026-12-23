@@ -122,7 +122,8 @@ const duration = (m) => (m < 60 ? `${m} min` : `${Math.round(m / 6) / 10} h`);
 // Data and drawing
 
 let refreshing = 0;
-async function refresh() {
+// `echo`: false when the refresh answers a 'changed' event, so the deck does not send one back (a loop).
+async function refresh(echo = true) {
   const mine = ++refreshing;
   const snap = await call('snapshot', { day: ui.day === 'later' ? null : ui.day ?? (ui.snap && ui.snap.today) });
   if (mine !== refreshing) return; // a newer refresh is on its way
@@ -145,16 +146,16 @@ async function refresh() {
       deckPolling(true);
       setTimeout(deckBoot);
     }
-    return refresh();
+    return refresh(echo);
   }
   ui.layout = snap.layout;
   draw();
-  if (CONTROL) emit('changed').catch(console.error);
+  if (CONTROL && echo) emit('changed').catch(console.error);
 }
 
 function draw() {
   if (reorder?.started) return; // the drop refreshes
-  document.body.className = `${ROLE}${ui.layout ? ' layout' : ''}`;
+  document.body.className = `${ROLE}${ui.layout ? ' layout' : ''}${ui.deckFocused ? ' covered' : ''}`;
   document.documentElement.style.setProperty('--opacity', ui.snap.settings.opacity / 100);
   if (CONTROL) {
     drawDeck(HOME_VIEWS.includes(ui.view) ? null : views[ui.view]());
@@ -571,6 +572,55 @@ function folderLinks() {
   return box;
 }
 
+// Config: Jira Cloud, Gmail and Outlook (inbox.rs).
+function inboxSettings(s, save) {
+  const inbox = ui.snap.inbox;
+  const st = inbox.status;
+  const field = (key, label, placeholder) => h('label.col.grow', {}, label,
+    h('input', { value: s[key], placeholder, autocomplete: 'off', spellcheck: false,
+      onchange: (e) => { s[key] = e.target.value.trim(); save(); } }));
+  const secret = (name, label) => {
+    const input = h('input', { type: 'password', autocomplete: 'off',
+      placeholder: inbox.secrets[name] ? 'Saved · type to replace' : label });
+    return h('div.row', {}, input, h('button', { onclick: act(async () => {
+      await call('set_inbox_secret', { name, value: input.value });
+      toast(input.value.trim() ? 'Saved' : 'Removed', true);
+      input.value = '';
+    }) }, 'Save'));
+  };
+  const line = (text) => text && h(/rejected|cannot|error|expired|failed|no jira/i.test(text) ? 'span.bad' : 'span.dim', {}, text);
+  const code = st.outlook_code;
+  return h('div.col', {},
+    h('h3', {}, 'Jira Cloud'),
+    h('div.row', {}, field('jira_site', 'Site', 'yourcompany.atlassian.net'), field('jira_email', 'Your Atlassian email', 'you@company.com')),
+    h('label', {}, 'API token (id.atlassian.com → Security → API tokens)'), secret('jira_token', 'API token'),
+    line(st.jira),
+    h('h3', {}, 'Gmail'),
+    field('gmail_address', 'Address', 'you@gmail.com'),
+    h('label', {}, 'App password (myaccount.google.com → Security → App passwords; needs 2-step verification)'),
+    secret('gmail_password', 'App password'),
+    line(st.gmail),
+    h('h3', {}, 'Outlook'),
+    h('span.dim', {}, 'Microsoft lets mail apps in only through an app you register (free, once): portal.azure.com → App registrations → ' +
+      'New registration, “Personal Microsoft accounts” (or any accounts for work mail) → Register; then Authentication → ' +
+      'Allow public client flows: Yes → Save. Paste its Application (client) ID below; mail access is asked at sign-in.'),
+    h('div.row', {}, field('outlook_address', 'Address', 'you@outlook.com'), field('outlook_client_id', 'Application (client) ID', '00000000-0000-…')),
+    h('div.row', {},
+      h('button', { onclick: act(async () => {
+        const c = await call('outlook_sign_in');
+        call('open_link', { url: c.verification_uri }).catch(() => {});
+        draw();
+      }) }, inbox.secrets.outlook_refresh ? 'Sign in again' : 'Sign in with Microsoft'),
+      code && h('span', {}, 'Type ', h('b', {}, code.user_code), ` at ${code.verification_uri}`),
+      !code && inbox.secrets.outlook_refresh && h('span.dim', {}, 'Signed in')),
+    line(st.outlook),
+    h('label.row', {}, h('input', { type: 'checkbox', checked: s.mail_tasks,
+      onchange: (e) => { s.mail_tasks = e.target.checked; save(); } }), 'Suggest tasks from new mail (Claude reads it)'),
+    h('div.row', {},
+      h('button.ghost', { disabled: st.checking, onclick: act(() => call('check_inbox')) }, st.checking ? 'Checking…' : 'Check now'),
+      st.checked && h('span.dim', {}, `Last checked ${st.checked}. Every 5 minutes.`)));
+}
+
 function workAppsSettings(s, save) {
   return h('div.col', {},
     h('label.row', {}, h('input', { type: 'checkbox', checked: s.autostart,
@@ -981,6 +1031,46 @@ const views = {
       h('div.row', {}, h(`span.grow.clip${v.error ? '.bad-text' : '.dim'}`, { title: voiceNote }, voiceNote)),
     ];
   },
+  inbox() {
+    const inbox = ui.snap.inbox;
+    const tab = ui.inboxTab || (inbox.suggestions.length ? 'suggested' : inbox.issues.length ? 'jira' : 'mail');
+    const tabs = [['suggested', `Suggested · ${inbox.suggestions.length}`], ['jira', `Jira · ${inbox.issues.length}`], ['mail', `Mail · ${inbox.mail.length}`]];
+    const open = (url) => call('open_link', { url });
+    const none = (text) => h('div.muted', { style: 'padding:14px 0' }, text);
+    const configured = inbox.status.jira || inbox.status.gmail || inbox.status.outlook || Object.values(inbox.secrets).some(Boolean);
+    let body;
+    if (tab === 'suggested') {
+      body = inbox.suggestions.length ? inbox.suggestions.map((m) => suggestionCard(m, true))
+        : none('No suggested tasks. New mail that asks you to do something shows up here.');
+    } else if (tab === 'jira') {
+      body = inbox.issues.length ? inbox.issues.map((i) => h('div.inbox-row', {},
+        h('div.grow.col', { style: 'gap:2px;min-width:0' },
+          h('div.row', {}, h('b.mono', {}, i.key), h('span.clip', { title: i.summary }, i.summary)),
+          h('span.dim', {}, [i.project, i.status, i.priority, i.due && `due ${i.due}`].filter(Boolean).join(' · '))),
+        h('button.ghost', { onclick: act(() => open(i.url)), title: 'Open in Jira' }, 'Open'),
+        h('button', { onclick: act(async () => { await call('add_jira_issue', { key: i.key }); toast(`${i.key} is in today's missions`, true); }) }, '+ Mission')))
+        : none(inbox.status.jira ? 'No open issues assigned to you.' : 'Jira is not set up yet: Config → Jira and mail.');
+    } else {
+      const label = { mail: '', suggested: 'Suggested', added: 'Added', dismissed: 'Dismissed', new: 'Reading…' };
+      body = inbox.mail.length ? inbox.mail.map((m) => h('div.inbox-row', {},
+        h('div.grow.col', { style: 'gap:2px;min-width:0' },
+          h('div.row', {}, h('b.clip', { title: m.subject }, m.subject), label[m.state] && h('span.chip', {}, label[m.state])),
+          h('span.dim.clip', {}, `${m.sender} · ${m.account === 'gmail' ? 'Gmail' : 'Outlook'} · ${m.at.slice(0, 16).replace('T', ' ')}`),
+          h('span.muted.clip', {}, m.snippet.slice(0, 180))),
+        h('button.ghost', { onclick: act(() => open(m.url)) }, 'Open')))
+        : none('No unread mail of the last days yet.');
+    }
+    return [
+      h('div.row', {},
+        h('div.row.tabs', {}, tabs.map(([id, text]) => h(`button${tab === id ? '.primary' : '.ghost'}`, { onclick: () => { ui.inboxTab = id; draw(); } }, text))),
+        h('span.grow'),
+        inbox.status.checked && h('span.dim', {}, `Checked ${inbox.status.checked}`),
+        h('button.ghost', { disabled: inbox.status.checking, onclick: act(() => call('check_inbox')) }, inbox.status.checking ? 'Checking…' : 'Check now')),
+      !configured && none('Connect Jira, Gmail or Outlook in Config → Jira and mail.'),
+      h('div.col.inbox-list', {}, body),
+    ];
+  },
+
   notes() {
     const q = (ui.noteQuery || '').toLowerCase().split(/\s+/).filter(Boolean);
     const notes = ui.snap.notes.filter((n) => q.every((w) => `${n.title}\n${n.body}`.toLowerCase().includes(w)));
@@ -1157,6 +1247,9 @@ const views = {
           'Outlook: Settings → Calendar → Shared calendars → Publish → ICS. A spoken heads-up comes 5 minutes before each event.',
           h('textarea', { value: s.calendar_urls, rows: 2, placeholder: 'https://calendar.google.com/calendar/ical/…/basic.ics',
             onchange: (e) => { s.calendar_urls = e.target.value; save(); } })),
+        section('Jira and mail', 'Your open Jira issues show in Inbox. New unread mail is read by Claude, and what asks you to do something becomes a suggested task to add or dismiss. ' +
+          'Mail is only read, never marked read or changed. Tokens and passwords are kept in Windows Credential Manager.',
+          inboxSettings(s, save)),
         section('claude.ai chats', 'Chats on claude.ai (browser and desktop app) are read from the data export: ' +
           'claude.ai → Settings → Privacy → Export data sends a link to a data-….zip. The newest one in the folder below is used.',
           h('label.col', {}, 'Folder with the export', h('input', { value: s.chats_dir, placeholder: 'Downloads',
@@ -1367,6 +1460,20 @@ listen('layout', ({ payload }) => {
 
 // The control window changed tasks or settings: the others show it.
 if (!CONTROL) listen('changed', () => refresh().catch(console.error));
+// The HUD empties itself while the deck window is in front (it would cover it and shows the same).
+if (ROLE === 'tasks') listen('deck_focus', ({ payload }) => {
+  if (ui.deckFocused === payload) return; // a redraw restarts the pods' entrance
+  ui.deckFocused = payload;
+  if (ui.snap) draw();
+});
+// The deck shows changes made elsewhere (the inbox check, the assistant…) too, but not while a form is being
+// typed in: a redraw would drop the text. The command line is kept across redraws.
+if (CONTROL) listen('changed', () => {
+  const el = document.activeElement;
+  const typing = el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !['checkbox', 'radio'].includes(el.type)))
+    && !el.classList.contains('command');
+  if (!typing) refresh(false).catch(console.error);
+});
 
 // Midnight: tasks carry over and the summary changes even if nobody touches the window.
 setInterval(() => { if (!CONTROL || !ui.active) refresh().catch(console.error); }, 60_000);

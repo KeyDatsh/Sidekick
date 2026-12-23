@@ -10,6 +10,7 @@ mod db;
 mod deck;
 mod gate;
 mod guard;
+mod inbox;
 mod jobs;
 mod llm;
 mod meeting;
@@ -115,6 +116,16 @@ struct Settings {
     report_time: String,
     /// Private iCal links, one per line.
     calendar_urls: String,
+    /// Jira Cloud: the site (acme.atlassian.net) and the user's Atlassian email; the token is a secret.
+    jira_site: String,
+    jira_email: String,
+    /// Gmail address (its app password is a secret).
+    gmail_address: String,
+    /// Outlook address, and the client id of the app the user registered in Azure for the sign-in.
+    outlook_address: String,
+    outlook_client_id: String,
+    /// New mail is read by Claude for tasks to suggest.
+    mail_tasks: bool,
     /// Where the claude.ai export lands; empty: Downloads.
     chats_dir: String,
     /// Ask for a new claude.ai export every week.
@@ -159,6 +170,12 @@ impl Settings {
             wake_word: get("wake_word", "0") == "1",
             report_time: get("report_time", ""),
             calendar_urls: get("calendar_urls", ""),
+            jira_site: get("jira_site", ""),
+            jira_email: get("jira_email", ""),
+            gmail_address: get("gmail_address", ""),
+            outlook_address: get("outlook_address", ""),
+            outlook_client_id: get("outlook_client_id", ""),
+            mail_tasks: get("mail_tasks", "1") == "1",
             chats_dir: get("chats_dir", ""),
             chats_export_weekly: get("chats_export_weekly", "0") == "1",
             tts_voice: get("tts_voice", tts::VOICES[0]),
@@ -224,6 +241,7 @@ struct Snapshot {
     voice: voice::Status,
     reminders: Vec<db::Reminder>,
     notes: Vec<db::Note>,
+    inbox: inbox::View,
 }
 
 #[derive(Serialize)]
@@ -249,6 +267,7 @@ fn snapshot(handle: AppHandle, app: State<App>, day: Option<String>) -> Cmd<Snap
     let (assistant, voice) = (agent::view(&handle), app.voice.status());
     // Before the database lock: it reads the database itself.
     let mode = protocols::mode(&app);
+    let inbox = inbox::view(&app);
     let db = app.db();
     let now = today();
     let today = iso(now);
@@ -280,6 +299,7 @@ fn snapshot(handle: AppHandle, app: State<App>, day: Option<String>) -> Cmd<Snap
         voice,
         reminders: db.reminders().map_err(err)?,
         notes: db.notes("", 200).map_err(err)?,
+        inbox,
         today,
     })
 }
@@ -729,7 +749,7 @@ fn api_key() -> Option<String> {
 }
 
 /// A saved API key wins; without one, the `ant auth login` profile.
-fn claude_auth() -> Option<llm::Auth> {
+pub(crate) fn claude_auth() -> Option<llm::Auth> {
     api_key().map(llm::Auth::ApiKey).or_else(|| ant::token().map(llm::Auth::Token))
 }
 
@@ -764,6 +784,55 @@ fn finish_claude_login(app: State<App>, code: String) -> Cmd<String> {
 #[tauri::command]
 fn cancel_claude_login(app: State<App>) {
     app.ant_login.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
+// Jira and mail (inbox.rs)
+
+#[tauri::command]
+fn set_inbox_secret(handle: AppHandle, name: String, value: String) -> Cmd<()> {
+    inbox::set_secret(&name, &value)?;
+    inbox::check_soon(&handle);
+    Ok(())
+}
+
+#[tauri::command]
+fn check_inbox(handle: AppHandle) {
+    inbox::check_soon(&handle);
+}
+
+#[tauri::command(async)]
+fn outlook_sign_in(handle: AppHandle) -> Cmd<inbox::DeviceCode> {
+    inbox::outlook_sign_in(&handle)
+}
+
+#[tauri::command]
+fn accept_suggestion(handle: AppHandle, app: State<App>, id: i64) -> Cmd<i64> {
+    let task = inbox::accept(&app, id)?;
+    let _ = handle.emit("changed", ());
+    Ok(task)
+}
+
+#[tauri::command]
+fn dismiss_suggestion(handle: AppHandle, app: State<App>, id: i64) -> Cmd<()> {
+    inbox::dismiss(&app, id)?;
+    let _ = handle.emit("changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+fn add_jira_issue(handle: AppHandle, app: State<App>, key: String) -> Cmd<i64> {
+    let task = inbox::add_issue(&app, &key)?;
+    let _ = handle.emit("changed", ());
+    Ok(task)
+}
+
+/// Opens a web page in the default browser.
+#[tauri::command]
+fn open_link(url: String) -> Cmd<()> {
+    if !url.starts_with("https://") {
+        return Err("Only https links open".into());
+    }
+    std::process::Command::new("explorer.exe").arg(&url).spawn().map(|_| ()).map_err(err)
 }
 
 #[tauri::command]
@@ -817,6 +886,16 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Cmd<
     db.set_setting("sound_cues", if settings.sound_cues { "1" } else { "0" }).map_err(err)?;
     cues::set_enabled(settings.sound_cues);
     db.set_setting("calendar_urls", settings.calendar_urls.trim()).map_err(err)?;
+    for (key, value) in [
+        ("jira_site", &settings.jira_site),
+        ("jira_email", &settings.jira_email),
+        ("gmail_address", &settings.gmail_address),
+        ("outlook_address", &settings.outlook_address),
+        ("outlook_client_id", &settings.outlook_client_id),
+    ] {
+        db.set_setting(key, value.trim()).map_err(err)?;
+    }
+    db.set_setting("mail_tasks", if settings.mail_tasks { "1" } else { "0" }).map_err(err)?;
     db.set_setting("chats_dir", settings.chats_dir.trim()).map_err(err)?;
     db.set_setting("chats_export_weekly", if settings.chats_export_weekly { "1" } else { "0" }).map_err(err)?;
     db.set_setting("tts_voice", &settings.tts_voice).map_err(err)?;
@@ -980,7 +1059,7 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             snapshot, plan_seen, add_project, archive_project, add_task, update_task, move_task, set_done,
-            set_started, reorder_tasks, delete_task, open_apps, start_work, finish_work, clipboard_draft, copy_text, report, assign_folder, folder_links, forget_folder, generate_report, ai_task, save_task_memo, ask_assistant, new_conversation, stop_speaking, answer_assistant, test_voice, add_note, delete_note, cancel_reminder, chats_status, request_chats_export, calendar_day, update_work_items, deck_status, set_mode, run_protocol, stop_all,
+            set_started, reorder_tasks, delete_task, open_apps, start_work, finish_work, clipboard_draft, copy_text, report, assign_folder, folder_links, forget_folder, generate_report, ai_task, save_task_memo, ask_assistant, new_conversation, stop_speaking, answer_assistant, test_voice, add_note, delete_note, cancel_reminder, chats_status, request_chats_export, calendar_day, update_work_items, deck_status, set_mode, run_protocol, stop_all, set_inbox_secret, check_inbox, outlook_sign_in, accept_suggestion, dismiss_suggestion, add_jira_issue, open_link,
             claude_auth_source, start_claude_login, finish_claude_login, cancel_claude_login, set_api_key, save_settings, start_meeting, stop_meeting, audio_devices, deactivate, set_layout, meeting_window, quit
         ])
         .setup(|app| {
@@ -1021,6 +1100,7 @@ fn main() {
             tts::configure(models_dir(&handle.state::<App>()), &settings.tts_voice, settings.voice_effect);
             cues::set_enabled(settings.sound_cues);
             jobs::start(handle.clone());
+            inbox::start(handle.clone());
             // The speech model loads for several seconds: after the window is up.
             let voice_handle = handle.clone();
             std::thread::spawn(move || apply_voice(&voice_handle, &settings));

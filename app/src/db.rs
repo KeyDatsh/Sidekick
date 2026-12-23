@@ -85,6 +85,20 @@ CREATE TABLE IF NOT EXISTS folders (
     path TEXT PRIMARY KEY,         -- work in it and its subfolders goes to the project
     project_id INTEGER             -- NULL: not client work, left out of the report
 );
+CREATE TABLE IF NOT EXISTS mail (  -- unread mail from Gmail and Outlook (inbox.rs)
+    id INTEGER PRIMARY KEY,
+    account TEXT NOT NULL,         -- gmail, outlook
+    message_id TEXT NOT NULL,
+    sender TEXT NOT NULL DEFAULT '',
+    subject TEXT NOT NULL DEFAULT '',
+    snippet TEXT NOT NULL DEFAULT '',
+    at TEXT NOT NULL,              -- when it was sent, RFC 3339
+    state TEXT NOT NULL DEFAULT 'new', -- new (Claude has not read it), mail (not a task), suggested, added, dismissed
+    task_title TEXT NOT NULL DEFAULT '',
+    task_body TEXT NOT NULL DEFAULT '',
+    project_id INTEGER,
+    UNIQUE (account, message_id)
+);
 ";
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -114,6 +128,49 @@ pub struct Task {
     pub carried_from: Option<String>,
     pub started: bool,
     pub done: bool,
+}
+
+/// A message from the mail, and the task Claude suggested from it.
+#[derive(Serialize, Debug, Clone)]
+pub struct Mail {
+    pub id: i64,
+    pub account: String,
+    pub message_id: String,
+    pub sender: String,
+    pub subject: String,
+    pub snippet: String,
+    pub at: String,
+    pub state: String,
+    pub task_title: String,
+    pub task_body: String,
+    pub project_id: Option<i64>,
+    /// Where to open it: the message in Gmail, the inbox in Outlook.
+    pub url: String,
+}
+
+const MAIL_COLUMNS: &str = "id, account, message_id, sender, subject, snippet, at, state, task_title, task_body, project_id";
+
+fn mail_row(r: &rusqlite::Row) -> rusqlite::Result<Mail> {
+    let account: String = r.get(1)?;
+    let message_id: String = r.get(2)?;
+    let url = match account.as_str() {
+        "gmail" => format!("https://mail.google.com/mail/u/0/#search/rfc822msgid%3A{}", urlish(&message_id)),
+        _ => "https://outlook.live.com/mail/0/inbox".to_owned(),
+    };
+    Ok(Mail {
+        id: r.get(0)?, account, message_id, sender: r.get(3)?, subject: r.get(4)?, snippet: r.get(5)?, at: r.get(6)?,
+        state: r.get(7)?, task_title: r.get(8)?, task_body: r.get(9)?, project_id: r.get(10)?, url,
+    })
+}
+
+/// Percent-encodes what a URL fragment cannot hold.
+fn urlish(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 #[derive(Serialize, Debug, Clone)]
@@ -440,6 +497,63 @@ impl Db {
             Ok(Note { id: r.get(0)?, created: r.get(1)?, title: r.get(2)?, body: r.get(3)?, project_id: r.get(4)? })
         })?;
         rows.collect()
+    }
+
+    // Mail
+
+    /// Keeps a message unless it is there already; true when it was new.
+    pub fn add_mail(&self, account: &str, m: &crate::inbox::Fetched) -> Res<bool> {
+        Ok(self.0.execute(
+            "INSERT OR IGNORE INTO mail (account, message_id, sender, subject, snippet, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![account, m.message_id, m.sender, m.subject, m.text, m.at],
+        )? > 0)
+    }
+
+    fn mail_where(&self, filter: &str, limit: i64) -> Res<Vec<Mail>> {
+        let mut st = self.0.prepare(&format!("SELECT {MAIL_COLUMNS} FROM mail WHERE {filter} ORDER BY at DESC LIMIT {limit}"))?;
+        let rows = st.query_map([], mail_row)?;
+        rows.collect()
+    }
+
+    /// Mail Claude has not read yet, oldest first.
+    pub fn unclassified_mail(&self, limit: i64) -> Res<Vec<Mail>> {
+        let mut st = self.0.prepare(&format!("SELECT {MAIL_COLUMNS} FROM mail WHERE state = 'new' ORDER BY at LIMIT {limit}"))?;
+        let rows = st.query_map([], mail_row)?;
+        rows.collect()
+    }
+
+    pub fn suggestions(&self) -> Res<Vec<Mail>> {
+        self.mail_where("state = 'suggested'", 50)
+    }
+
+    pub fn recent_mail(&self, limit: i64) -> Res<Vec<Mail>> {
+        self.mail_where("1", limit)
+    }
+
+    pub fn mail(&self, id: i64) -> Res<Option<Mail>> {
+        let mut st = self.0.prepare(&format!("SELECT {MAIL_COLUMNS} FROM mail WHERE id = ?1"))?;
+        let mut rows = st.query_map([id], mail_row)?;
+        rows.next().transpose()
+    }
+
+    pub fn set_mail_verdict(&self, id: i64, state: &str, title: &str, body: &str, project: Option<i64>) -> Res<()> {
+        self.0.execute(
+            "UPDATE mail SET state = ?2, task_title = ?3, task_body = ?4, project_id = ?5 WHERE id = ?1",
+            params![id, state, title, body, project],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_mail_state(&self, id: i64, state: &str) -> Res<()> {
+        self.0.execute("UPDATE mail SET state = ?2 WHERE id = ?1", params![id, state])?;
+        Ok(())
+    }
+
+    /// Mail older than a month is forgotten: the mailbox keeps it.
+    pub fn prune_mail(&self) -> Res<()> {
+        let cutoff = (chrono::Local::now() - chrono::Duration::days(30)).to_rfc3339();
+        self.0.execute("DELETE FROM mail WHERE at < ?1 AND state != 'suggested'", [cutoff])?;
+        Ok(())
     }
 
     pub fn delete_note(&self, id: i64) -> Res<bool> {

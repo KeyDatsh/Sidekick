@@ -5,6 +5,7 @@
 // - the assistant: listening, working, a question, or its latest reply for a while;
 // - a protocol while it runs, and for a moment after;
 // - reminders due within the hour;
+// - tasks suggested from mail, waiting to be added or dismissed (not in focus, a meeting or off duty);
 // - today's missions, in work mode only.
 // The mode trims it: focus keeps the status and one mission, off duty only the status and the assistant.
 // Loaded before main.js and used by it, like deck.js.
@@ -119,6 +120,15 @@ function reminderPods() {
     .map(({ r, at }) => hudPod('reminder', h('div.pod-label', {}, `Reminder · ${clockText(at)}`), h('div.pod-say', {}, r.text)));
 }
 
+// Tasks suggested from mail: the HUD only tells, the deck's Inbox adds or dismisses (the HUD takes no clicks).
+function suggestionsPod() {
+  const list = ui.snap.inbox?.suggestions || [];
+  if (!list.length) return null;
+  return hudPod('suggested', h('div.pod-label', {}, `From mail · ${list.length} to check`),
+    list.slice(0, 2).map((m) => h('div.pod-mission', {}, h('span.pod-mark'), h('span.pod-text', {}, m.task_title))),
+    h('div.pod-hint', {}, 'Add or dismiss in Sidekick → Inbox, or tell the assistant'));
+}
+
 function missionsPod(max = 5) {
   const open = ui.snap.today_tasks.filter((t) => !t.done).sort((a, b) => Number(b.started) - Number(a.started));
   if (!open.length) return null;
@@ -136,6 +146,7 @@ function hudOverlay() {
   document.body.dataset.mode = mode;
   const pods = [statusPod(), protocolPod(), assistantPod()];
   if (mode !== 'off') pods.push(...reminderPods());
+  if (['work', 'mix', 'chill'].includes(mode)) pods.push(suggestionsPod());
   if (mode === 'work') pods.push(missionsPod());
   // Mix: work and evening together, so only the top three.
   if (mode === 'mix') pods.push(missionsPod(3));

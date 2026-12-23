@@ -10,7 +10,7 @@ use crate::db::ReportRow;
 /// Upwork's limit for one memo.
 pub const MEMO_LIMIT: usize = 140;
 const URL: &str = "https://api.anthropic.com/v1/messages";
-const MODEL: &str = "claude-opus-5-5";
+pub(crate) const MODEL: &str = "claude-opus-5-5";
 const ATTEMPTS: u32 = 3;
 
 const SYSTEM: &str = "You write short summaries for the clients of a freelancer. You get the day's tasks, \
