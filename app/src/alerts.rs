@@ -95,6 +95,11 @@ fn districts(feed: &Value) -> Vec<District> {
             let red = alerts.iter().flat_map(|a| a["activeAlertLevels"].as_array().cloned().unwrap_or_default())
                 .any(|l| l["alertLevel"].as_str() == Some("Red"));
             let level = if red { "Red" } else { "Yellow" }.to_owned();
+            // The oblast is yellow whenever any of its districts has an alert: it means the district only
+            // when the whole oblast is red.
+            if !red && r["regionName"].as_str() != Some(PLACES[0]) {
+                return None;
+            }
             Some(District { name: r["regionName"].as_str().unwrap_or_default().to_owned(), threats, level })
         })
         .collect()
@@ -231,6 +236,9 @@ mod tests {
         assert_eq!(districts(&siren), vec![District { name: "Полтавський район".into(), threats: vec!["Air".into()], level: "Red".into() }]);
         assert!(started(&siren).is_some());
         assert!(districts(&json!([{ "regionName": "Полтавський район", "activeAlerts": [] }])).is_empty());
+        let yellow = |name: &str| json!([{ "regionName": name, "activeAlerts": [{ "type": "AIR", "activeAlertLevels": [{ "alertLevel": "Yellow" }] }] }]);
+        assert!(districts(&yellow("Полтавська область")).is_empty(), "an alert elsewhere in the oblast");
+        assert_eq!(districts(&yellow("Полтавський район"))[0].level, "Yellow");
         assert_eq!(title("URBAN_FIGHTS"), "Urban fights");
     }
 

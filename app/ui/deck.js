@@ -510,6 +510,7 @@ function paintStatus() {
 function paintAlerts(a) {
   const s = deck.shell;
   const on = a.active === true;
+  const caution = !on && a.districts.some((d) => d.level === 'Yellow');
   s.alertsPanel.classList.toggle('air-on', on);
   const mins = (m) => (m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${two(m % 60)} min`);
   const since = a.since ? new Date(a.since) : null;
@@ -517,11 +518,11 @@ function paintAlerts(a) {
   const total = a.today.reduce((n, al) => n + lasted(al), 0);
   const head = s.alertsPanel.querySelector('.hud-head');
   head.replaceChildren(h('span.hud-label', {}, `Air raid · ${a.region}`),
-    a.active !== null && h(`span.hud-figure${on ? '.alarm' : ''}`, {}, on ? 'ALERT' : 'Clear'));
+    a.active !== null && h(`span.hud-figure${on ? '.alarm' : ''}`, {}, on ? 'ALERT' : caution ? 'Caution' : 'Clear'));
   s.alerts.replaceChildren(h('div.air', {},
     a.active === null && h('span.hud-empty', {}, a.error || 'Checking the alert feeds…'),
     a.active !== null && h(`div.air-state${on ? '.on' : ''}`, {},
-      h('b', {}, on ? 'Air raid alert' : 'No alert'),
+      h('b', {}, on ? 'Air raid alert' : caution ? 'Caution: a threat nearby' : 'No alert'),
       since && h('span.dim', {}, `${on ? 'since' : 'all clear since'} ${clockText(since)}${since.toDateString() === new Date().toDateString() ? '' : ` ${since.toLocaleDateString('en', { day: 'numeric', month: 'short' })}`}` +
         (on ? ` · ${mins(Math.max(0, Math.round((Date.now() - since) / 60_000)))}` : ''))),
     a.districts.map((d) => h(`div.air-district${d.level === 'Red' ? '.red' : ''}`, {}, h('span', {}, d.name), h('span.dim', {}, `${d.level === 'Red' ? '' : 'Yellow · '}${d.threats.join(', ')}`))),
