@@ -33,9 +33,10 @@ function svg(tag, attrs, ...children) {
   return el;
 }
 
-// The Core, drawn in 3D on a canvas: a glass sphere with a nucleus and a net of neurons inside that
-// signals run through, the rings of the old Core around it (facing us, each with its own pattern and
-// speed), and gyroscope rings in other planes that pass behind the sphere and in front of it. It sways, turns towards the pointer (--tilt-x/--tilt-y, deck.js coreTilt) and takes
+// The Core, drawn in 3D on a canvas: an armillary sphere. In the middle a glass sphere with a nucleus
+// and a net of neurons that signals run through; around it thin rings on several levels and in many
+// planes, one on each level (whole, dashed or dotted; the outer one facing us), each passing behind the sphere and in
+// front of it, drawn as fine glowing tubes that dim with depth. It sways, turns towards the pointer (--tilt-x/--tilt-y, deck.js coreTilt) and takes
 // the colour of --core-rgb. How it moves follows the `state-…` class of the deck or the HUD block:
 // standing by, thinking, working (a burst at each step: the element's stepAt), speaking (a burst from
 // the nucleus on each word: --beat), listening (the microphone: --mic).
@@ -56,20 +57,18 @@ const CORE_STATE = {
   authorize: { spin: 0.14, rate: 3, chain: 0.3 },
   alert: { spin: 0.24, rate: 6, chain: 0.35 },
 };
-// The rings, in sphere radii. Facing us (`flat`), the old Core's: its dash patterns (SVG lengths on
-// a 440 box, `units` its radius there) and speeds. In other planes (`tilt`: turns about x and z), the
-// gyroscope rings, one with a moon. speed: turns a second when standing by; `alt`: Mix's rose.
+// The rings, one on each level (radius r, in sphere radii), each in its own plane: tilted by `a` about
+// x and turned by `b` about the vertical axis; `spin`: turns a second about their own centre at
+// standing by. `dash`: [pieces a turn, share drawn]; `dots`: dots a
+// turn; neither: whole. `width` in pixels at 1x; `alt`: Mix's rose.
 const RINGS = [
-  { r: 2.12, units: 212, pattern: [1, 7], width: 0.012, alpha: 0.55, speed: 1 / 60, flat: true },
-  { r: 2.04, units: 204, pattern: [70, 18, 12, 18, 140, 30], width: 0.024, alpha: 0.7, speed: 1 / 60, flat: true },
-  { r: 1.86, units: 186, pattern: [120, 40, 30, 40, 220, 60], width: 0.034, alpha: 0.85, speed: -1 / 36, flat: true, alt: true },
-  { r: 1.72, units: 172, width: 0.012, alpha: 0.3, speed: -1 / 36, flat: true, alt: true },
-  { r: 1.48, units: 148, pattern: [3, 9], width: 0.1, alpha: 0.45, speed: 1 / 18, flat: true },
-  { r: 1.28, units: 128, pattern: [60, 300], width: 0.024, alpha: 0.9, speed: 1 / 18, flat: true },
-  { r: 1.1, units: 110, pattern: [18, 10], width: 0.012, alpha: 0.5, speed: -1 / 9, flat: true, alt: true },
-  { r: 1.62, tilt: [1.2, 0.55], pattern: [50, 22], units: 100, width: 0.02, alpha: 0.5, speed: 0.05 },
-  { r: 1.55, tilt: [-1.0, -0.7], pattern: [2, 8], units: 100, width: 0.022, alpha: 0.6, speed: -0.07, alt: true },
-  { r: 1.95, tilt: [1.62, 0.15], width: 0.008, alpha: 0.4, speed: 0.03, moon: true },
+  { r: 1.22, a: 1.15, b: 0.3, spin: 0.2, width: 1.3, alpha: 0.85 },
+  { r: 1.42, a: -0.55, b: 1.2, spin: -0.12, dots: 110, width: 1.5, alpha: 0.85, alt: true },
+  { r: 1.62, a: 0.3, b: -0.9, spin: 0.08, dash: [36, 0.5], width: 1.2, alpha: 0.8 },
+  { r: 1.82, a: 1.5, b: 2.0, spin: -0.06, width: 1.1, alpha: 0.7, alt: true },
+  { r: 2.02, a: 0.75, b: -2.3, spin: 0.045, dots: 160, width: 1.4, alpha: 0.75 },
+  { r: 2.22, a: -1.25, b: 0.7, spin: -0.03, dash: [60, 0.55], width: 1.1, alpha: 0.65, alt: true },
+  { r: 2.45, a: Math.PI / 2, b: 0, spin: 0.01, dash: [4, 0.82], width: 1.4, alpha: 0.85 },
 ];
 
 function coreSphere(el) {
@@ -90,7 +89,7 @@ function coreSphere(el) {
   let ringFlash = -1e9;
   let spin = 0;
   let speed = 0.12;
-  const turns = RINGS.map(() => Math.random());
+  const spins = RINGS.map(() => Math.random());
 
   const build = (small) => {
     const count = small ? 22 : 86;
@@ -139,13 +138,15 @@ function coreSphere(el) {
     const css = el.clientWidth;
     if (document.hidden || !css || el.offsetParent === null) return;
     const small = css < 90;
-    // 60 frames a second at most (30 when small): a 144 Hz screen would draw it twice as often for nothing.
-    if (now - last < (small ? 33 : 16)) return;
+    // 60 frames a second while busy or speaking, 30 when standing by or small: a 144 Hz screen would
+    // draw it far more often for nothing.
+    const busyState = el.closest('[class*="state-"]')?.className.match(/state-(thinking|working|speaking|listening)/);
+    if (now - last < (small || !busyState ? 33 : 16)) return;
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     if (!world || world.small !== small) world = build(small);
     const dpr = window.devicePixelRatio || 1;
-    const size = Math.round(css * 1.3 * dpr);
+    const size = Math.round(css * 1.4 * dpr);
     if (canvas.width !== size) canvas.width = canvas.height = size;
 
     // What to show: the state, the colours, the word and the microphone, where the pointer is.
@@ -173,7 +174,7 @@ function coreSphere(el) {
     const w = world;
     speed += (conf.spin - speed) * Math.min(1, dt * 2);
     spin += speed * dt;
-    RINGS.forEach((o, i) => { turns[i] += dt * o.speed * (speed / 0.12); });
+    RINGS.forEach((o, i) => { spins[i] += dt * (o.spin || 0) * (speed / 0.12); });
     if (Math.random() < (conf.rate + mic * 40) * dt) fire(Math.random() < 0.3 ? 0 : Math.floor(Math.random() * w.nodes.length), now);
     if (beat > lastBeat + 0.15) for (let i = 0; i < 3 + beat * 7; i++) fire(0, now);
     lastBeat = beat;
@@ -202,7 +203,7 @@ function coreSphere(el) {
       return [x3, y1, z1];
     };
     const half = size / 2;
-    const R = size / 2 / 2.45;
+    const R = size / 2 / 2.85;
     const D = 7;
     const project = ([x, y, z]) => {
       const k = D / (D - z);
@@ -221,55 +222,60 @@ function coreSphere(el) {
 
     // A ring flashes with each step taken.
     const flash = 1 + 1.6 * Math.exp(-(now - ringFlash) / 450);
-    // The rings: the tilted ones in two halves, the far one before the sphere and the near one after
-    // it; the flat ones, around the sphere, all at once with the near halves.
+    // The rings: far pieces before the sphere, near ones after it. Each is drawn in short runs, each
+    // run as bright as it is near, as a soft glow under a fine bright line.
+    const ringPoint = (o, ang) => {
+      const x = Math.cos(ang) * o.r; const z = Math.sin(ang) * o.r;
+      const y1 = (o.yc || 0) * Math.cos(o.a) - z * Math.sin(o.a);
+      const z1 = (o.yc || 0) * Math.sin(o.a) + z * Math.cos(o.a);
+      const b = o.b;
+      return view(x * Math.cos(b) + z1 * Math.sin(b), y1, -x * Math.sin(b) + z1 * Math.cos(b));
+    };
     const rings = (near) => {
-      ctx.lineCap = 'butt';
+      ctx.lineCap = 'round';
       RINGS.forEach((o, n) => {
-        if (o.flat && !near) return;
-        const [tx, tz] = o.flat ? [Math.PI / 2, 0] : o.tilt;
-        const [ctx1, stx, ctz, stz] = [Math.cos(tx), Math.sin(tx), Math.cos(tz), Math.sin(tz)];
-        const place = (ang) => {
-          const x = Math.cos(ang) * o.r; const z = Math.sin(ang) * o.r;
-          const y1 = -z * stx; const z1 = z * ctx1;
-          return view(x * ctz - y1 * stz, x * stz + y1 * ctz, z1);
-        };
-        // Where along the ring the pattern draws: its lengths as shares of the ring.
-        const around = 2 * Math.PI * o.units;
-        const period = o.pattern ? o.pattern.reduce((a, b) => a + b, 0) : 0;
-        const on = (u) => {
-          if (!o.pattern) return true;
-          let at = (((u + turns[n]) % 1 + 1) % 1 * around) % period;
-          for (let k = 0; k < o.pattern.length; k++) {
-            if (at < o.pattern[k]) return k % 2 === 0;
-            at -= o.pattern[k];
+        const c = o.alt ? ringRgb : rgb;
+        const bright = c.map((v) => v + (255 - v) * 0.45);
+        const shift = spins[n] * Math.PI * 2;
+        const depthOf = (z) => 0.25 + 0.75 * Math.min(1, Math.max(0, (z + 2.2) / 4.4));
+        if (o.dots) {
+          // In three paths by depth, one fill each.
+          const paths = [new Path2D(), new Path2D(), new Path2D()];
+          for (let i = 0; i < o.dots; i++) {
+            const p = ringPoint(o, (i / o.dots) * Math.PI * 2 + shift);
+            if ((p[2] >= 0) !== near) continue;
+            const [px, py, z, k] = project(p);
+            const r = Math.max(0.7, dpr * o.width * 0.75 * k);
+            paths[z < -0.8 ? 0 : z < 0.8 ? 1 : 2].rect(px - r, py - r, r * 2, r * 2);
           }
-          return false;
-        };
-        const steps = o.pattern ? Math.min(1400, Math.max(160, Math.round(around / period * 10))) : 160;
-        ctx.beginPath();
-        let open = false;
-        for (let i = 0; i <= steps; i++) {
-          const u = i / steps;
-          const p = place(u * Math.PI * 2);
-          if (!on(u) || (!o.flat && (p[2] >= 0) !== near)) { open = false; continue; }
-          const [px, py] = project(p);
-          if (open) ctx.lineTo(px, py); else { ctx.moveTo(px, py); open = true; }
+          paths.forEach((path, band) => {
+            ctx.fillStyle = col(bright, o.alpha * (0.35 + band * 0.32) * flash);
+            ctx.fill(path);
+          });
+          return;
         }
-        ctx.strokeStyle = col(o.alt ? ringRgb : rgb, o.alpha * flash * (near || o.flat ? 1 : 0.6));
-        ctx.lineWidth = Math.max(dpr * 0.8, R * o.width);
-        ctx.stroke();
-        if (o.moon) {
-          const p = place(turns[n] * Math.PI * 2 * 3);
-          if ((p[2] >= 0) === near) {
-            const [px, py, , k] = project(p);
-            const mg = ctx.createRadialGradient(px, py, 0, px, py, R * 0.09 * k);
-            mg.addColorStop(0, 'rgba(255,255,255,0.95)');
-            mg.addColorStop(0.35, col(light, 0.8));
-            mg.addColorStop(1, col(rgb, 0));
-            ctx.fillStyle = mg;
-            ctx.beginPath(); ctx.arc(px, py, R * 0.09 * k, 0, Math.PI * 2); ctx.fill();
+        const steps = 96;
+        const runs = 6;
+        for (let run = 0; run < runs; run++) {
+          const from = (run * steps) / runs;
+          const mid = ringPoint(o, ((from + steps / runs / 2) / steps) * Math.PI * 2 + shift);
+          if ((mid[2] >= 0) !== near) continue;
+          const d = depthOf(mid[2]);
+          ctx.beginPath();
+          let open = false;
+          for (let i = from; i <= from + steps / runs; i++) {
+            const u = i / steps;
+            const on = !o.dash || ((u * o.dash[0]) % 1) < o.dash[1];
+            if (!on) { open = false; continue; }
+            const [px, py] = project(ringPoint(o, u * Math.PI * 2 + shift));
+            if (open) ctx.lineTo(px, py); else { ctx.moveTo(px, py); open = true; }
           }
+          ctx.strokeStyle = col(c, o.alpha * d * 0.22 * flash);
+          ctx.lineWidth = dpr * o.width * 3.2;
+          ctx.stroke();
+          ctx.strokeStyle = col(bright, o.alpha * d * flash);
+          ctx.lineWidth = Math.max(0.6, dpr * o.width);
+          ctx.stroke();
         }
       });
     };
@@ -293,11 +299,18 @@ function coreSphere(el) {
       const z = n.x * Math.sin(spin) + n.z * Math.cos(spin);
       return project(view(x, n.y, z));
     });
+    // The links, in three paths by depth (one stroke each, not one a link).
     ctx.lineWidth = Math.max(0.6, dpr * 0.7);
-    for (const [i, j] of w.edges) {
-      const a = spun[i]; const b = spun[j];
-      ctx.strokeStyle = col(rgb, 0.08 + 0.14 * ((a[2] + b[2]) / 2 + 1));
-      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+    for (let band = 0; band < 3; band++) {
+      ctx.beginPath();
+      for (const [i, j] of w.edges) {
+        const a = spun[i]; const b = spun[j];
+        const z = (a[2] + b[2]) / 2;
+        if ((z < -0.3 ? 0 : z < 0.3 ? 1 : 2) !== band) continue;
+        ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+      }
+      ctx.strokeStyle = col(rgb, 0.1 + band * 0.11);
+      ctx.stroke();
     }
     for (const p of w.pulses) {
       const a = spun[p.from]; const b = spun[p.to];
@@ -798,7 +811,7 @@ function paintCore() {
   const a = ui.snap.assistant;
   s.caption.textContent = state === 'working' && a.steps.length ? a.steps.at(-1) : STATE_LABEL[state];
   s.mini.title = STATE_LABEL[state];
-  // Each new step lights the ring of ticks.
+  // Each new step flashes the rings and sets off signals (coreSphere).
   const steps = a.busy ? a.steps.length : 0;
   if (steps > (deck.steps || 0)) {
     s.core.stepAt = Date.now();

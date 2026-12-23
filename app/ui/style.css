@@ -756,6 +756,6 @@ button.icon.on { background: rgba(255,255,255,.08); color: #fff; }
 .air-state.caution b { color: #ffcf3f; }
 
 /* The Core is a canvas (deck.js, planet): wider than its box, for the rings. */
-.core-canvas { position: absolute; left: -15%; top: -15%; width: 130%; height: 130%; pointer-events: none; }
+.core-canvas { position: absolute; left: -20%; top: -20%; width: 140%; height: 140%; pointer-events: none; }
 .deck .core-wrap { gap: 22px; }
 .core.mini, .core.hud { overflow: visible; }
