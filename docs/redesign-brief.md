@@ -214,6 +214,8 @@ The app is Tauri v2 with a plain-JS UI (`ui/main.js`, `ui/style.css`). The backe
 - **Claude Code plan:** the 5-hour and weekly limits (used % and reset time). Claude Code gives them only to its status line (`rate_limits` in the status line's input), so "Connect" makes `sidekick.exe --statusline` that command: it saves the limits to `claude_limits.json` in the data folder and prints the user's previous status line (run as it was) or "5h N% · week N%". Claude Code's settings are backed up first; "Disconnect" (Config → Limits) puts the old line back. Pro, Max and Ultra plans only; the numbers update while Claude Code is in use.
 - **Claude API:** requests and input/output tokens left a minute, from the `anthropic-ratelimit-*` headers of Sidekick's own requests, and Sidekick's requests and tokens today.
 
+**Stage 12 — Air raid alerts, Poltava region: done (2026-12-23).** `src/alerts.rs`, every 30 seconds, from two public feeds without a token: ubilling.net.ua/aerialalerts (the oblast's state and when it changed) and siren.pp.ua/api/v3/alerts (the districts under alert, the threat, red or yellow). The deck's right column starts with an "Air raid" panel (red and pulsing during an alert: since when, how long, the districts, today's count and total time); the HUD shows a red pod first, in every mode. When an alert starts or ends Sidekick chimes and says so (not in the Off mode). Today's alerts are kept in `air_alerts.json`.
+
 The redesign brief is complete. Not verified by ear or live: the cues, the scheduled briefing and shutdown, and the protocols Meeting prep, Debrief and Shutdown.
 
 ## Open design questions

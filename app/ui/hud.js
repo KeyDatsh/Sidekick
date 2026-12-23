@@ -121,6 +121,16 @@ function reminderPods() {
 }
 
 // Tasks suggested from mail: the HUD only tells, the deck's Inbox adds or dismisses (the HUD takes no clicks).
+// An air raid alert shows in every mode, first.
+function alertPod() {
+  const a = ui.snap.alerts;
+  if (!a?.active) return null;
+  const since = a.since ? a.since.slice(11, 16) : '';
+  return hudPod('air-alert', h('div.pod-label', {}, `Air raid alert · ${a.region}`),
+    since && h('div.pod-say', {}, `Since ${since}`),
+    a.districts.map((d) => h('div.pod-mission', {}, h('span.pod-mark'), h('span.pod-text', {}, d.name), h('span.pod-project', {}, d.threats.join(', ')))));
+}
+
 function suggestionsPod() {
   const list = ui.snap.inbox?.suggestions || [];
   if (!list.length) return null;
@@ -144,7 +154,7 @@ function hudOverlay() {
   const corner = ui.snap.settings.hud_corner || 'top-right';
   document.body.dataset.corner = corner;
   document.body.dataset.mode = mode;
-  const pods = [statusPod(), protocolPod(), assistantPod()];
+  const pods = [alertPod(), statusPod(), protocolPod(), assistantPod()];
   if (mode !== 'off') pods.push(...reminderPods());
   if (['work', 'mix', 'chill'].includes(mode)) pods.push(suggestionsPod());
   if (mode === 'work') pods.push(missionsPod());

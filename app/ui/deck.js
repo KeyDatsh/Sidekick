@@ -112,6 +112,8 @@ function deckShell() {
   s.activity = h('div');
   s.inbox = h('div');
   s.limits = h('div');
+  s.alerts = h('div');
+  s.alertsPanel = hudPanel('', 'Air raid · Poltava region', null, s.alerts);
   s.inboxPanel = hudPanel('', 'Inbox', null, s.inbox);
   s.core = coreElement();
   s.caption = h('div.core-caption');
@@ -140,6 +142,7 @@ function deckShell() {
       h('div.clock-box', {}, s.clock, s.date)),
     h('div.deck-body', {}, s.left, s.center,
       h('div.deck-side.right', {},
+        s.alertsPanel,
         hudPanel('', 'Operations · Claude Code', null, s.ops),
         hudPanel('', 'Limits', null, s.limits),
         s.inboxPanel,
@@ -493,7 +496,31 @@ function paintStatus() {
     h('div.sys-line', {}, h('span.meter-label', {}, 'Voice'), h(`span.sys-value${v.error ? '.bad' : ''}`, { title: v.note }, voice)),
     h('div.sys-line', {}, h('span.meter-label', {}, 'Meeting'),
       h(`span.sys-value${meeting.status.running ? '.on' : ''}`, {}, meeting.status.running ? 'Live subtitles' : 'Off'))));
-  if (st) paintLimits(st.limits, meter);
+  if (st) { paintLimits(st.limits, meter); paintAlerts(st.alerts); }
+}
+
+// Air raid alerts in Poltava region (two public feeds, every 30 seconds).
+function paintAlerts(a) {
+  const s = deck.shell;
+  const on = a.active === true;
+  s.alertsPanel.classList.toggle('air-on', on);
+  const mins = (m) => (m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${two(m % 60)} min`);
+  const since = a.since ? new Date(a.since) : null;
+  const lasted = (al) => Math.max(0, Math.round(((al.end ? new Date(al.end) : new Date()) - new Date(al.start)) / 60_000));
+  const total = a.today.reduce((n, al) => n + lasted(al), 0);
+  const head = s.alertsPanel.querySelector('.hud-head');
+  head.replaceChildren(h('span.hud-label', {}, `Air raid · ${a.region}`),
+    a.active !== null && h(`span.hud-figure${on ? '.alarm' : ''}`, {}, on ? 'ALERT' : 'Clear'));
+  s.alerts.replaceChildren(h('div.air', {},
+    a.active === null && h('span.hud-empty', {}, a.error || 'Checking the alert feeds…'),
+    a.active !== null && h(`div.air-state${on ? '.on' : ''}`, {},
+      h('b', {}, on ? 'Air raid alert' : 'No alert'),
+      since && h('span.dim', {}, `${on ? 'since' : 'all clear since'} ${clockText(since)}${since.toDateString() === new Date().toDateString() ? '' : ` ${since.toLocaleDateString('en', { day: 'numeric', month: 'short' })}`}` +
+        (on ? ` · ${mins(Math.max(0, Math.round((Date.now() - since) / 60_000)))}` : ''))),
+    a.districts.map((d) => h(`div.air-district${d.level === 'Red' ? '.red' : ''}`, {}, h('span', {}, d.name), h('span.dim', {}, d.threats.join(', ')))),
+    h('div.sys-line', {}, h('span.meter-label', {}, 'Today'),
+      h('span.sys-value', {}, a.today.length ? `${a.today.length} alert${a.today.length > 1 ? 's' : ''} · ${mins(total)}` : 'No alerts')),
+    a.error && a.active !== null && h('span.hud-empty', {}, a.error)));
 }
 
 // Claude Code's plan limits (through its status line) and the API's, from Sidekick's own requests.

@@ -10,6 +10,7 @@ mod db;
 mod deck;
 mod gate;
 mod guard;
+mod alerts;
 mod inbox;
 mod limits;
 mod jobs;
@@ -243,6 +244,7 @@ struct Snapshot {
     reminders: Vec<db::Reminder>,
     notes: Vec<db::Note>,
     inbox: inbox::View,
+    alerts: alerts::View,
 }
 
 #[derive(Serialize)]
@@ -301,6 +303,7 @@ fn snapshot(handle: AppHandle, app: State<App>, day: Option<String>) -> Cmd<Snap
         reminders: db.reminders().map_err(err)?,
         notes: db.notes("", 200).map_err(err)?,
         inbox,
+        alerts: alerts::view(),
         today,
     })
 }
@@ -1125,6 +1128,7 @@ fn main() {
             cues::set_enabled(settings.sound_cues);
             jobs::start(handle.clone());
             inbox::start(handle.clone());
+            alerts::start(handle.clone());
             // The speech model loads for several seconds: after the window is up.
             let voice_handle = handle.clone();
             std::thread::spawn(move || apply_voice(&voice_handle, &settings));

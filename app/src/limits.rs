@@ -27,7 +27,7 @@ const BACKUP_FILE: &str = "claude_settings_backup.json";
 const USAGE_FILE: &str = "api_usage.json";
 
 /// Sidekick's data folder, without Tauri (the status line runs as its own short process).
-fn dir() -> PathBuf {
+pub(crate) fn dir() -> PathBuf {
     let dir = std::env::var_os("SIDEKICK_DATA_DIR").map(PathBuf::from).unwrap_or_else(|| {
         PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("dev.sidekick.app")
     });

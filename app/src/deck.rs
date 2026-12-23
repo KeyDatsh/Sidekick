@@ -55,6 +55,7 @@ pub struct Status {
     /// Today's Claude Code folders, the most recently active first.
     pub operations: Vec<Operation>,
     pub limits: crate::limits::View,
+    pub alerts: crate::alerts::View,
 }
 
 #[derive(Default)]
@@ -150,6 +151,7 @@ pub fn status() -> Status {
         gpu: c.gpu.as_ref().and_then(|g| g.1.clone()),
         operations: c.work.as_ref().map(|w| w.1.clone()).unwrap_or_default(),
         limits: crate::limits::view(),
+        alerts: crate::alerts::view(),
     }
 }
 

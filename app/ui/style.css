@@ -565,3 +565,16 @@ button.icon.on { background: rgba(255,255,255,.08); color: #fff; }
 .limit-note { font-size: 11px; color: #7fa9bd; padding-left: 2px; }
 .limit-connect { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .hud-btn.small { padding: 3px 10px; font-size: 11px; }
+/* Air raid alerts */
+.air { display: flex; flex-direction: column; gap: 6px; }
+.air-state { display: flex; flex-direction: column; gap: 2px; }
+.air-state b { font-size: 15px; color: #8fe3b0; }
+.air-state.on b { color: #ff5a5a; letter-spacing: .04em; }
+.air-district { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; padding-left: 8px; border-left: 2px solid #e8b04a; }
+.air-district.red { border-left-color: #ff5a5a; }
+.hud.air-on { border-color: rgba(255,90,90,.75); box-shadow: 0 0 18px rgba(255,60,60,.25) inset; animation: air-pulse 2s ease-in-out infinite; }
+.hud-figure.alarm { color: #ff5a5a; }
+@keyframes air-pulse { 50% { box-shadow: 0 0 28px rgba(255,60,60,.45) inset; } }
+.pod.air-alert { --pod-line: rgba(255,90,90,.85); --accent: #ff5a5a; }
+.pod.air-alert .pod-label { color: #ff8a8a; }
+.pod.air-alert .pod-mark { border-color: #ff5a5a; background: rgba(255,90,90,.35); }
