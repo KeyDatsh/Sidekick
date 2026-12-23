@@ -33,18 +33,30 @@ function svg(tag, attrs, ...children) {
   return el;
 }
 
-// The Core: rings that turn at their own speeds around a glowing centre. Its look follows the
-// `state-…` class on the deck (see style.css).
+// The Core: rings that turn at their own speeds around a glowing centre, each on its own layer at its
+// own depth, with two gyroscope orbits tilted around them; the whole tilts after the pointer. Its look
+// follows the `state-…` class on the deck (see style.css).
 function coreElement(size) {
-  const ring = (cls, r, width, dash, opacity) => svg('circle', {
-    class: cls, cx: 220, cy: 220, r, fill: 'none', stroke: 'currentColor', 'stroke-width': width,
+  const ring = (r, width, dash, opacity) => svg('circle', {
+    cx: 220, cy: 220, r, fill: 'none', stroke: 'currentColor', 'stroke-width': width,
     'stroke-dasharray': dash, opacity,
   });
-  const art = svg('svg', { viewBox: '0 0 440 440', 'aria-hidden': 'true', class: 'core-art' },
-    svg('g', { class: 'spin-a' }, ring('', 212, 1, '1 7', '.55'), ring('', 204, 2, '70 18 12 18 140 30', '.7')),
-    svg('g', { class: 'spin-b' }, ring('', 186, 3, '120 40 30 40 220 60', '.85'), ring('', 172, 1, '', '.3')),
-    svg('g', { class: 'spin-c' }, ring('', 148, 9, '3 9', '.45'), ring('', 128, 2, '60 300', '.9')),
-    svg('g', { class: 'spin-d' }, ring('', 110, 1, '18 10', '.5')));
+  const layer = (cls, spin, ...shapes) => h(`div.core-layer.${cls}`, {},
+    svg('svg', { viewBox: '0 0 440 440', 'aria-hidden': 'true', class: `core-art ${spin}` }, ...shapes));
+  const orbit = (cls, spin, r) => layer(cls, spin, ring(r, 1.2, '', '.45'),
+    svg('circle', { cx: 220 + r, cy: 220, r: 5, fill: 'currentColor', class: 'orbit-dot' }));
+  const art = h('div.core-3d', {}, h('div.core-float', {},
+    orbit('orbit-x', 'spin-o1', 200),
+    orbit('orbit-y', 'spin-o2', 186),
+    layer('l-a', 'spin-a', ring(212, 1, '1 7', '.55'), ring(204, 2, '70 18 12 18 140 30', '.7')),
+    layer('l-b', 'spin-b', ring(186, 3, '120 40 30 40 220 60', '.85'), ring(172, 1, '', '.3')),
+    // Working: a ring of ticks that lights up as each step is taken.
+    layer('l-ticks', 'spin-t', ring(160, 7, '2 10', '.0')),
+    layer('l-c', 'spin-c', ring(148, 9, '3 9', '.45'), ring(128, 2, '60 300', '.9')),
+    // Thinking: an arc that sweeps round.
+    layer('l-scan', 'spin-s', ring(160, 3, '110 900', '0')),
+    layer('l-d', 'spin-d', ring(110, 1, '18 10', '.5')),
+    h('div.core-glow'), h('div.core-centre')));
   const bars = h('div.core-wave', {}, [10, 18, 26, 14, 30, 22, 12, 28, 16, 24, 11, 20]
     .map((v, i) => {
       const b = h('span');
@@ -54,8 +66,52 @@ function coreElement(size) {
       b.style.setProperty('--k', String(v / 30));
       return b;
     }));
-  const el = h(`div.core${size ? `.${size}` : ''}`, {}, art, h('div.core-glow'), h('div.core-centre'), bars);
-  return el;
+  return h(`div.core${size ? `.${size}` : ''}`, {}, art, bars);
+}
+
+// The pointer tilts the deck's Core a little: it turns towards it.
+let tiltFrame = 0;
+function coreTilt(e) {
+  if (tiltFrame) return;
+  tiltFrame = requestAnimationFrame(() => {
+    tiltFrame = 0;
+    const core = deck.shell?.core;
+    if (!core) return;
+    const r = core.getBoundingClientRect();
+    const dx = Math.max(-1, Math.min(1, (e.clientX - (r.left + r.width / 2)) / (window.innerWidth / 2)));
+    const dy = Math.max(-1, Math.min(1, (e.clientY - (r.top + r.height / 2)) / (window.innerHeight / 2)));
+    core.style.setProperty('--tilt-y', `${(dx * 14).toFixed(2)}deg`);
+    core.style.setProperty('--tilt-x', `${(-dy * 14).toFixed(2)}deg`);
+  });
+}
+
+// While a reply is spoken, --beat (0 to 1) rises at the start of each word and falls away, for the
+// Core to pulse with. The words come with the `speech` event (tts.rs): when it started, and each
+// word's offset and strength.
+const speech = { at: 0, beats: [], frame: 0 };
+function speechBeats(payload) {
+  speech.at = payload.at;
+  speech.beats = payload.beats || [];
+  cancelAnimationFrame(speech.frame);
+  const root = document.documentElement;
+  const end = speech.beats.length ? speech.beats.at(-1)[0] + 700 : 0;
+  const step = () => {
+    const t = Date.now() - speech.at;
+    if (t > end) {
+      root.style.setProperty('--beat', '0');
+      // Back to standing by.
+      if (ui.snap) setTimeout(() => (CONTROL ? deck.shell && paintCore() : draw()), 450);
+      return;
+    }
+    let beat = 0;
+    for (const [at, strength] of speech.beats) {
+      if (at > t) break;
+      beat = Math.max(beat, strength * Math.exp(-(t - at) / 150));
+    }
+    root.style.setProperty('--beat', beat.toFixed(3));
+    speech.frame = requestAnimationFrame(step);
+  };
+  step();
 }
 
 // The Core's state, from what the assistant and the voice report.
@@ -64,14 +120,15 @@ function coreState() {
   if (!a) return 'idle';
   if (a.confirm) return 'authorize';
   if (a.listening !== null && a.listening !== undefined) return 'listening';
-  if (a.busy) return 'thinking';
-  if (deck.status?.speaking) return 'speaking';
+  // Working once it takes steps (tools, the web); thinking before.
+  if (a.busy) return a.steps.length ? 'working' : 'thinking';
+  if (deck.status?.speaking || Date.now() - speech.at < (speech.beats.at(-1)?.[0] ?? -1e9) + 400) return 'speaking';
   if (Date.now() - deck.errorAt < ALERT_MS) return 'alert';
   return 'idle';
 }
 
 const STATE_LABEL = {
-  idle: 'Standing by', listening: 'Listening', thinking: 'Working', speaking: 'Speaking',
+  idle: 'Standing by', listening: 'Listening', thinking: 'Thinking', working: 'Working', speaking: 'Speaking',
   authorize: 'Authorization required', alert: 'Alert',
 };
 
@@ -98,6 +155,35 @@ function hudPanel(cls, label, figure, ...body) {
     ...body);
 }
 
+// Panels fold to their head and a one-line summary; a click on the head opens or folds them. What
+// was folded is kept between launches. The ones that only say how things stand start folded.
+const FOLDED_AT_FIRST = { protocols: true, memory: true, ops: true, limits: true, systems: true, activity: true };
+deck.folded = (() => {
+  try { return JSON.parse(localStorage.getItem('deck.folded')) || { ...FOLDED_AT_FIRST }; } catch { return { ...FOLDED_AT_FIRST }; }
+})();
+
+function foldable(panel, key, summary) {
+  const folded = !!deck.folded[key];
+  panel.classList.add('foldable');
+  panel.classList.toggle('folded', folded);
+  const head = panel.querySelector('.hud-head');
+  head.title = folded ? 'Show more' : 'Show less';
+  head.onclick = (e) => {
+    e.stopPropagation();
+    deck.folded[key] = !deck.folded[key];
+    localStorage.setItem('deck.folded', JSON.stringify(deck.folded));
+    foldable(panel, key, summary);
+  };
+  let sum = head.querySelector('.hud-sum');
+  if (!sum) {
+    sum = h('span.hud-sum');
+    head.firstChild.after(sum);
+  }
+  sum.textContent = summary || '';
+  sum.title = summary || '';
+  return panel;
+}
+
 function deckShell() {
   if (deck.shell) return deck.shell;
   const s = {};
@@ -120,6 +206,10 @@ function deckShell() {
   s.alerts = h('div');
   s.alertsPanel = hudPanel('', 'Air raid · Poltava district', null, s.alerts);
   s.inboxPanel = hudPanel('', 'Inbox', null, s.inbox);
+  s.opsPanel = hudPanel('', 'Operations · Claude Code', null, s.ops);
+  s.limitsPanel = hudPanel('', 'Limits', null, s.limits);
+  s.systemsPanel = hudPanel('', 'Systems', null, s.systems);
+  s.activityPanel = hudPanel('grow-panel', 'Activity', null, s.activity);
   s.core = coreElement();
   s.caption = h('div.core-caption');
   s.home = h('div.home');
@@ -138,7 +228,7 @@ function deckShell() {
   });
   s.hint = h('span.cmd-hint');
   s.overlay = h('div.overlay-slot');
-  s.root = h('div.deck', {},
+  s.root = h('div.deck', { onmousemove: coreTilt },
     h('header.topbar', {},
       h('div.brand', {}, h('span.brand-name', {}, 'SIDEKICK'), s.status),
       s.modes,
@@ -148,12 +238,7 @@ function deckShell() {
       h('div.clock-box', {}, s.clock, s.date)),
     h('div.deck-body', {}, s.left, s.center,
       h('div.deck-side.right', {},
-        s.alertsPanel,
-        hudPanel('', 'Operations · Claude Code', null, s.ops),
-        hudPanel('', 'Limits', null, s.limits),
-        s.inboxPanel,
-        hudPanel('', 'Systems', null, s.systems),
-        hudPanel('grow-panel', 'Activity', null, s.activity))),
+        s.alertsPanel, s.inboxPanel, s.opsPanel, s.limitsPanel, s.systemsPanel, s.activityPanel)),
     h('footer.cmdbar', {}, s.mini, h('span.prompt', { ariaHidden: 'true' }, '›'), s.input, s.hint,
       h('button.hud-btn', { onclick: () => invoke('stop_all'), title: 'Stop speaking, the request under way and the protocol running (or say “stop”)' }, 'Stop'),
       h('button.hud-btn', { onclick: () => invoke('new_conversation'), title: 'Start a new conversation' }, 'New'),
@@ -249,6 +334,8 @@ function paintLeft() {
     h('div.missions', {}, shown.map(mission),
       !tasks.length && h('span.hud-empty', {}, 'No missions today. Type one below, or say “add a task…”.'),
       tasks.length > shown.length && h('button.hud-link', { onclick: () => go('tasks') }, `+ ${tasks.length - shown.length} more`)));
+  const next = open[0];
+  foldable(missions, 'missions', next ? `${next.started ? '▶ ' : ''}${next.title}` : tasks.length ? 'All done' : 'None today');
   s.left.replaceChildren(missions, protocolsPanel(), timelinePanel(), memoryPanel());
 }
 
@@ -265,8 +352,10 @@ function protocolsPanel() {
         h('span.proto-mark'), h('span.proto-label', {}, st.label), st.note && h('span.proto-note', { title: st.note }, st.note)))),
       p.running && h('button.proto-btn.proto-stop', { onclick: () => call('stop_all').catch(console.error), title: 'Or say “stop”' }, 'Stop protocol'));
   }
-  return hudPanel('', 'Protocols', null, h('div.proto-grid', {}, (ui.snap.protocols || []).map((pr) =>
-    h('button.proto-btn', { title: pr.about, onclick: () => call('run_protocol', { id: pr.id }).catch(console.error) }, pr.name))));
+  const all = ui.snap.protocols || [];
+  return foldable(hudPanel('', 'Protocols', null, h('div.proto-grid', {}, all.map((pr) =>
+    h('button.proto-btn', { title: pr.about, onclick: () => call('run_protocol', { id: pr.id }).catch(console.error) }, pr.name)))),
+  'protocols', all.map((pr) => pr.name).join(' · '));
 }
 
 function timelinePanel() {
@@ -308,7 +397,10 @@ function timelinePanel() {
   panel.classList.add('clickable');
   panel.title = 'Open the calendar';
   panel.onclick = () => go('calendar');
-  return panel;
+  const first = next[0];
+  return foldable(panel, 'timeline', first
+    ? `${clockText(new Date(first.start))} ${first.title} · ${new Date(first.start) <= now ? 'now' : until(new Date(first.start))}`
+    : c?.error ? 'Calendar unavailable' : 'Nothing else today');
 }
 
 let calendarLoading = false;
@@ -328,11 +420,13 @@ function memoryPanel() {
   };
   const reminders = ui.snap.reminders.slice(0, 3);
   const notes = ui.snap.notes.slice(0, 3);
-  return hudPanel('', 'Memory', `${ui.snap.notes.length} notes`,
+  const soon = reminders[0];
+  return foldable(hudPanel('', 'Memory', `${ui.snap.notes.length} notes`,
     h('div.memory', {},
       reminders.map((r) => h('div.mem.reminder', {}, h('span.mem-when', {}, when(r.due)), h('span.mem-text', {}, r.text))),
       notes.map((n) => h('button.mem.note', { onclick: () => go('notes'), title: n.body || n.title }, h('span.mem-text', {}, n.title))),
-      !reminders.length && !notes.length && h('span.hud-empty', {}, 'Nothing kept yet. Say “note that…” or “remind me…”.')));
+      !reminders.length && !notes.length && h('span.hud-empty', {}, 'Nothing kept yet. Say “note that…” or “remind me…”.'))),
+  'memory', soon ? `${when(soon.due)} ${soon.text}` : `${plural(ui.snap.reminders.length, 'reminder', 'reminders')}`);
 }
 
 // The centre at home: what the Core is doing, the latest exchange, a question to answer, or the greeting.
@@ -424,8 +518,16 @@ function paintCore() {
   for (const cls of [...s.root.classList]) if (cls.startsWith('state-')) s.root.classList.remove(cls);
   s.root.classList.add(`state-${state}`);
   const a = ui.snap.assistant;
-  s.caption.textContent = STATE_LABEL[state];
+  s.caption.textContent = state === 'working' && a.steps.length ? a.steps.at(-1) : STATE_LABEL[state];
   s.mini.title = STATE_LABEL[state];
+  // Each new step lights the ring of ticks.
+  const steps = a.busy ? a.steps.length : 0;
+  if (steps > (deck.steps || 0)) {
+    s.core.classList.remove('step');
+    void s.core.offsetWidth;
+    s.core.classList.add('step');
+  }
+  deck.steps = steps;
 }
 
 // A task suggested from mail: what it is, where it came from, Add or Dismiss.
@@ -450,6 +552,8 @@ function paintInbox() {
   const head = s.inboxPanel.querySelector('.hud-head');
   const figure = inbox.suggestions.length ? `${inbox.suggestions.length} to check` : '';
   head.replaceChildren(h('span.hud-label', {}, 'Inbox'), figure && h('span.hud-figure.warn', {}, figure));
+  foldable(s.inboxPanel, 'inbox', [inbox.suggestions.length ? `${inbox.suggestions.length} to check` : 'Nothing to check',
+    inbox.status.unread ? `${inbox.status.unread} unread` : '', inbox.status.jira ? `Jira ${inbox.status.jira}` : ''].filter(Boolean).join(' · '));
   s.inbox.replaceChildren(h('div.inbox-home', {},
     inbox.suggestions.slice(0, 2).map((m) => suggestionCard(m, false)),
     inbox.suggestions.length > 2 && h('button.ghost.small', { onclick: () => { ui.inboxTab = 'suggested'; go('inbox'); } }, `+${inbox.suggestions.length - 2} more`),
@@ -462,6 +566,7 @@ function paintActivity() {
   const s = deck.shell;
   const a = ui.snap.assistant;
   const steps = [...a.turns.flatMap((t) => (t.me ? [] : t.steps)), ...(a.busy ? a.steps : [])].slice(-9).reverse();
+  foldable(s.activityPanel, 'activity', steps[0] || 'No actions yet');
   s.activity.replaceChildren(h('div.activity', {},
     steps.map((st, i) => h(`div.act-line${i === 0 && a.busy ? '.live' : ''}`, {}, st)),
     !steps.length && h('span.hud-empty', {}, 'Actions the assistant takes are listed here.')));
@@ -473,6 +578,8 @@ function paintStatus() {
   if (!s) return;
   const st = deck.status;
   const ops = st?.operations || [];
+  const liveOp = ops.find((o) => o.last_active && Date.now() - new Date(o.last_active) < 3 * 60_000);
+  foldable(s.opsPanel, 'ops', liveOp ? `${liveOp.name} · active now` : ops.length ? `${plural(ops.length, 'project', 'projects')} today` : st ? 'No work today yet' : '');
   s.ops.replaceChildren(h('div.ops', {},
     ops.slice(0, 5).map((o) => {
       const recent = o.last_active && Date.now() - new Date(o.last_active) < 3 * 60_000;
@@ -495,6 +602,8 @@ function paintStatus() {
   const v = ui.snap.voice;
   const set = ui.snap.settings;
   const voice = !set.voice ? 'Off' : v.error ? 'Error' : v.ready ? (set.wake_word ? 'Wake word' : 'Push to talk') : 'Starting';
+  const pct = (v) => (v === null || v === undefined ? '—' : `${Math.round(v)}%`);
+  foldable(s.systemsPanel, 'systems', st ? `CPU ${pct(st.cpu)} · RAM ${pct(st.memory)} · GPU ${pct(g?.load)}` : '');
   s.systems.replaceChildren(h('div.meters', {},
     meter('CPU', st?.cpu),
     meter('RAM', st?.memory),
@@ -519,9 +628,10 @@ function paintAlerts(a) {
   const head = s.alertsPanel.querySelector('.hud-head');
   head.replaceChildren(h('span.hud-label', {}, `Air raid · ${a.region}`),
     a.active !== null && h(`span.hud-figure${on ? '.alarm' : ''}`, {}, on ? 'ALERT' : caution ? 'Yellow' : 'Clear'));
+  foldable(s.alertsPanel, 'alerts', a.active === null ? '' : `${a.today.length ? `${a.today.length} today` : 'None today'}${a.districts.length ? ` · ${a.districts.map((d) => d.name).join(', ')}` : ''}`);
   s.alerts.replaceChildren(h('div.air', {},
     a.active === null && h('span.hud-empty', {}, a.error || 'Checking the alert feeds…'),
-    a.active !== null && h(`div.air-state${on ? '.on' : ''}`, {},
+    a.active !== null && h(`div.air-state${on ? '.on' : caution ? '.caution' : ''}`, {},
       h('b', {}, on ? 'Air raid alert' : caution ? 'Yellow alert' : 'No alert'),
       since && h('span.dim', {}, `${on ? 'since' : 'all clear since'} ${clockText(since)}${since.toDateString() === new Date().toDateString() ? '' : ` ${since.toLocaleDateString('en', { day: 'numeric', month: 'short' })}`}` +
         (on ? ` · ${mins(Math.max(0, Math.round((Date.now() - since) / 60_000)))}` : ''))),
@@ -558,6 +668,8 @@ function paintLimits(l, meter) {
   };
   const a = l.api;
   const t = l.today;
+  const usedNow = (w) => (w && new Date(w.resets_at) > now ? `${Math.round(w.used_percentage)}%` : '0%');
+  foldable(deck.shell.limitsPanel, 'limits', c ? `5 h ${usedNow(c.five_hour)} · week ${usedNow(c.seven_day)}` : t.requests ? `API ${t.requests} req today` : 'Not connected');
   deck.shell.limits.replaceChildren(h('div.meters', {},
     h('div.limit-head', {}, h('span', {}, 'Claude Code plan'), c && h('span.dim', {}, ago(c.at))),
     c && win('5 h', c.five_hour),

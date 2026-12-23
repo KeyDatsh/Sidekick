@@ -9,6 +9,7 @@ mod chats;
 mod db;
 mod deck;
 mod gate;
+mod icon;
 mod guard;
 mod alerts;
 mod inbox;
@@ -1133,9 +1134,16 @@ fn main() {
             }
             window::create(handle)?;
             create_tray(handle)?;
+            // The tray and the taskbar show the core in the mode's colour.
+            icon::apply(handle, &protocols::mode(&handle.state::<App>()).mode);
             // Off the start: schtasks takes a moment.
             std::thread::spawn(apps::move_autostart);
             tts::configure(models_dir(&handle.state::<App>()), &settings.tts_voice, settings.voice_effect);
+            // The Core on the deck pulses with the words of a reply.
+            let speech = handle.clone();
+            tts::on_speech(move |at, beats| {
+                let _ = speech.emit("speech", serde_json::json!({ "at": at, "beats": beats }));
+            });
             cues::set_enabled(settings.sound_cues);
             jobs::start(handle.clone());
             inbox::start(handle.clone());

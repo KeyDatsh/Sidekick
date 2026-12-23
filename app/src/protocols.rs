@@ -161,6 +161,7 @@ pub fn set_mode(handle: &AppHandle, mode: &str) -> Result<(), String> {
         }
     }
     let _ = handle.emit("mode", self::mode(&app));
+    crate::icon::apply(handle, mode);
     crate::cues::play(crate::cues::Cue::Mode);
     Ok(())
 }

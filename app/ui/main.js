@@ -1531,6 +1531,14 @@ listen('active', async ({ payload }) => {
 
 // The microphone's loudness while a command is listened to: the Core and the HUD's dot follow it.
 let micQuiet = 0;
+// A reply starts (or stops) being spoken: the Core pulses with its words (deck.js).
+listen('speech', ({ payload }) => {
+  speechBeats(payload);
+  if (!ui.snap) return;
+  if (CONTROL && deck.shell) paintCore();
+  else if (!CONTROL) draw();
+});
+
 listen('mic_level', ({ payload }) => {
   document.documentElement.style.setProperty('--mic', String(payload));
   clearTimeout(micQuiet);

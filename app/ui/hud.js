@@ -16,7 +16,8 @@ function hudState() {
   const a = ui.snap.assistant;
   if (a.confirm) return 'authorize';
   if (a.listening !== null && a.listening !== undefined) return 'listening';
-  if (a.busy) return 'thinking';
+  if (a.busy) return a.steps.length ? 'working' : 'thinking';
+  if (Date.now() - speech.at < (speech.beats.at(-1)?.[0] ?? -1e9) + 400) return 'speaking';
   return 'idle';
 }
 
