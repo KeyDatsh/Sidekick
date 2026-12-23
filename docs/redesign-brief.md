@@ -220,6 +220,8 @@ The app is Tauri v2 with a plain-JS UI (`ui/main.js`, `ui/style.css`). The backe
 
 **Stage 14 — HUD mail and a better alert icon: done (2026-12-23).** The HUD no longer shows the tasks suggested from mail. Instead its block shows an envelope with the number of unread messages in the inboxes (Gmail + Outlook, counted at each check with IMAP `UNSEEN`), and for a minute after new mail comes in a "New mail" pod lists up to three (subject and sender), with a chime in work, mix and chill. The air raid icon is a shield: green with a tick, yellow with "!", red with a missile and a pulsing ring, grey while not read yet.
 
+**Stage 15 — The HUD shows only icons: done (2026-12-23).** No text pods any more (no replies, protocol steps, reminders or mail on the HUD). The one block holds the Jarvis core, the mode, the air raid shield, and an icon for each thing waiting in Sidekick, only while it waits: a question for yes/no (amber, blinking), a reply just given (for 25 s), unread mail (with the count), tasks from mail to check (with the count), reminders due within the hour. Off duty keeps only the question and the reply. The details are on the deck.
+
 The redesign brief is complete. Not verified by ear or live: the cues, the scheduled briefing and shutdown, and the protocols Meeting prep, Debrief and Shutdown.
 
 ## Open design questions

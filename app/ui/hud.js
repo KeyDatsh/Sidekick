@@ -1,20 +1,16 @@
 'use strict';
 // The Ambient HUD: the `tasks` window, a see-through, click-through column docked to a corner of one
-// monitor (window.rs, `place_hud`). It holds a few pods, each shown only while it matters:
-// - status, always: the Jarvis core, the mode, unread mail, the air raid icon for Poltava district;
-// - the assistant: listening, working, a question, or its latest reply for a while;
-// - a protocol while it runs, and for a moment after;
-// - reminders due within the hour;
-// - new mail, for a minute after it comes in (not in focus, a meeting or off duty).
-// No missions and no clock: those are on the deck.
+// monitor (window.rs, `place_hud`). One small block, no text beyond the mode: the Jarvis core (its
+// colour and motion tell the mode and whether the assistant listens or works), the mode, the air raid
+// shield for Poltava district, and an icon for each thing waiting in Sidekick, only while it waits:
+// unread mail, tasks from mail to check, a question for "yes" or "no", a reply just given, a reminder
+// due within the hour. The deck has the details.
 // Loaded before main.js and used by it, like deck.js.
 
-// A finished protocol stays on the HUD this long.
+// A finished protocol stays on the deck this long (deck.js).
 const PROTOCOL_SHOWN_MS = 30_000;
-// Reminders due within this time get a pod.
+// A reminder due within this time gets its icon.
 const REMINDER_AHEAD_MS = 60 * 60_000;
-
-const hud = { protocolDoneAt: 0 };
 
 function hudState() {
   const a = ui.snap.assistant;
@@ -30,7 +26,6 @@ function hudPod(cls, ...children) {
   return h(`section.pod${cls ? `.${cls}` : ''}`, {}, ...children);
 }
 
-// The always-there block: the Jarvis core, the mode, and the air raid state of Poltava district.
 function statusPod() {
   const mode = ui.snap.mode?.mode || 'work';
   const focusLeft = mode === 'focus' && ui.snap.mode.focus_until
@@ -38,30 +33,42 @@ function statusPod() {
   return hudPod(`status.compact.state-${hudState()}`,
     coreElement('hud'),
     h(`span.pod-mode.mode-${mode}`, {}, focusLeft !== null ? `Focus · ${focusLeft} min` : MODE_LABEL[mode] || mode),
-    mailIcon(),
+    ...waitingIcons(mode),
     airIcon());
 }
 
-// Unread mail: an envelope with the count, only while there is some.
-function mailIcon() {
-  const n = ui.snap.inbox?.status.unread || 0;
-  if (!n) return null;
-  return h('span.mail-icon', { 'aria-label': `${n} unread` },
+// An icon of strokes, with a count when there is more than one.
+function hudIcon(cls, label, count, ...paths) {
+  return h(`span.hud-icon.${cls}`, { 'aria-label': label },
     svg('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' },
-      svg('rect', { x: 2.5, y: 5, width: 19, height: 14, rx: 2.5, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8 }),
-      svg('path', { d: 'M3.5 6.5l8.5 6.5 8.5-6.5', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8, 'stroke-linejoin': 'round' })),
-    h('span.mail-count', {}, n > 99 ? '99+' : String(n)));
+      ...paths.map((d) => svg('path', { d, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }))),
+    count > 1 && h('span.hud-count', {}, count > 99 ? '99+' : String(count)));
 }
 
-// A notice for a minute after new mail comes in: who and what (the deck's Inbox has the rest).
-const MAIL_SHOWN_MS = 60_000;
-function newMailPod() {
-  const st = ui.snap.inbox?.status;
-  if (!st?.arrived?.length || Date.now() - st.arrived_at > MAIL_SHOWN_MS) return null;
-  setTimeout(() => ui.snap && draw(), MAIL_SHOWN_MS - (Date.now() - st.arrived_at) + 100);
-  return hudPod('new-mail', h('div.pod-label', {}, st.arrived.length > 1 ? `New mail · ${st.arrived.length}` : 'New mail'),
-    st.arrived.slice(0, 3).map((m) => h('div.pod-mission', {}, h('span.pod-mark'),
-      h('span.pod-text', {}, m.subject || '(no subject)'), h('span.pod-project', {}, m.sender))));
+// What waits in Sidekick. Off duty keeps only the assistant's question.
+function waitingIcons(mode) {
+  const a = ui.snap.assistant;
+  const inbox = ui.snap.inbox;
+  const quiet = mode === 'off';
+  const now = Date.now();
+  const icons = [];
+  if (a.confirm) icons.push(hudIcon('ask', 'A question: say yes or no', 0, 'M4 5h16v11H9l-4 4v-4H4z', 'M10 9.2a2 2 0 1 1 2.6 1.9c-.4.2-.6.5-.6.9v.3', 'M12 14.4v.1'));
+  const last = a.turns.at(-1);
+  if (!a.confirm && last && !last.me && now - ui.turnSeenAt < CARD_SHOWN_MS) {
+    setTimeout(() => ui.snap && draw(), CARD_SHOWN_MS - (now - ui.turnSeenAt) + 100);
+    icons.push(hudIcon(`reply${last.error ? '.error' : ''}`, 'A reply', 0, 'M4 5h16v11H9l-4 4v-4H4z', 'M8 9.5h8M8 12.5h5'));
+  }
+  if (quiet) return icons;
+  const unread = inbox?.status.unread || 0;
+  if (unread) icons.push(hudIcon('mail', `${unread} unread`, unread, 'M3 6.5A1.5 1.5 0 0 1 4.5 5h15A1.5 1.5 0 0 1 21 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z', 'M3.8 6.5l8.2 6.3 8.2-6.3'));
+  const toCheck = inbox?.suggestions.length || 0;
+  if (toCheck) icons.push(hudIcon('check', `${toCheck} tasks from mail to check`, toCheck, 'M9 6h11M9 12h11M9 18h11', 'M3.5 6l1.5 1.5L7.5 4.5', 'M3.5 12l1.5 1.5 2.5-3', 'M4 18h2'));
+  const due = ui.snap.reminders.filter((r) => {
+    const at = new Date(r.due.replace(' ', 'T')) - now;
+    return at <= REMINDER_AHEAD_MS && at > -5 * 60_000;
+  }).length;
+  if (due) icons.push(hudIcon('bell', `${due} reminders due`, due, 'M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z', 'M10 20.5a2 2 0 0 0 4 0'));
+  return icons;
 }
 
 // A shield: green with a tick, no alert; yellow with "!", a lesser danger; red with a missile, the
@@ -87,63 +94,10 @@ function airIcon() {
       ...sign));
 }
 
-function assistantPod() {
-  const a = ui.snap.assistant;
-  const state = hudState();
-  if (state === 'authorize') {
-    const [head, ...detail] = a.confirm.split('\n');
-    return hudPod('assistant.authorize', h('div.pod-label', {}, 'Authorization required'),
-      h('div.pod-say', {}, head), detail.length > 0 && h('pre.pod-detail', {}, detail.join('\n')),
-      h('div.pod-hint', {}, 'Say “yes” or “no”'));
-  }
-  if (state === 'listening') {
-    return hudPod('assistant.listening', h('div.pod-label', {}, h('span.dot.live'), 'Listening'),
-      h('div.pod-say', {}, a.listening || '…'));
-  }
-  if (state === 'thinking') {
-    return hudPod('assistant', h('div.pod-label', {}, 'Working'),
-      h('div.pod-step', {}, a.steps.length ? a.steps.at(-1) : 'Thinking'));
-  }
-  const last = a.turns.at(-1);
-  if (!last || last.me || Date.now() - ui.turnSeenAt > CARD_SHOWN_MS) return null;
-  return hudPod(`assistant${last.error ? '.error' : ''}`,
-    h('div.pod-say', { lang: 'en' }, last.text), last.uk && h('div.pod-uk', { lang: 'uk' }, last.uk));
-}
-
-function protocolPod() {
-  const p = ui.snap.protocol;
-  if (!p) return null;
-  if (p.running) hud.protocolDoneAt = 0;
-  else if (!hud.protocolDoneAt) {
-    hud.protocolDoneAt = Date.now();
-    setTimeout(() => ui.snap && draw(), PROTOCOL_SHOWN_MS + 100);
-  }
-  if (!p.running && Date.now() - hud.protocolDoneAt > PROTOCOL_SHOWN_MS) return null;
-  return hudPod(`proto-pod${p.failed ? '.failed' : ''}`,
-    h('div.pod-label', {}, `Protocol · ${p.name}${p.stopped ? ' · stopped' : ''}`),
-    h('div.pod-steps', {}, p.steps.map((s) => h(`div.pod-stepline.${s.state}`, { title: s.note }, s.label,
-      s.note && s.state !== 'running' && h('span.pod-note', {}, ` · ${s.note}`)))));
-}
-
-function reminderPods() {
-  const now = Date.now();
-  return ui.snap.reminders
-    .map((r) => ({ r, at: new Date(r.due.replace(' ', 'T')) }))
-    .filter(({ at }) => at - now <= REMINDER_AHEAD_MS && at - now > -5 * 60_000)
-    .slice(0, 2)
-    .map(({ r, at }) => hudPod('reminder', h('div.pod-label', {}, `Reminder · ${clockText(at)}`), h('div.pod-say', {}, r.text)));
-}
-
-// The page of the `tasks` window.
+// The page of the `tasks` window: the one block.
 function hudOverlay() {
   const mode = ui.snap.mode?.mode || 'work';
-  const corner = ui.snap.settings.hud_corner || 'top-right';
-  document.body.dataset.corner = corner;
+  document.body.dataset.corner = ui.snap.settings.hud_corner || 'top-right';
   document.body.dataset.mode = mode;
-  const pods = [statusPod(), protocolPod(), assistantPod()];
-  if (mode !== 'off') pods.push(...reminderPods());
-  if (['work', 'mix', 'chill'].includes(mode)) pods.push(newMailPod());
-  const shown = pods.filter(Boolean);
-  // Stacked from the docked edge outwards: from the bottom, the first pod is the lowest.
-  return corner.startsWith('bottom') ? shown.reverse() : shown;
+  return [statusPod()];
 }
