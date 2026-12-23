@@ -632,3 +632,18 @@ button.icon.on { background: rgba(255,255,255,.08); color: #fff; }
 .tasks[data-mode="mix"] .pod.status:not(.state-authorize):not(.state-listening) .core.hud .spin-d { color: #ff7ad9; }
 .tasks[data-mode="mix"] .pod.status:not(.state-authorize):not(.state-listening) .core.hud .core-glow {
   background: radial-gradient(circle, rgba(79, 216, 255, .5), rgba(255, 122, 217, .22) 55%, rgba(255, 122, 217, 0) 72%); }
+.pod.status.compact { animation: none; }
+/* Settings: a gear in the top bar, tabs down the left */
+.control button.gear { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 36px; padding: 0;
+  background: transparent; border: 1px solid var(--line); color: #9fd4ea; margin-right: 14px; }
+.control button.gear svg { width: 22px; height: 22px; transition: transform .4s ease; }
+.control button.gear:hover svg { transform: rotate(60deg); }
+.control button.gear.on { background: var(--core); color: #03131c; border-color: var(--core); }
+.settings { display: flex; gap: 18px; min-height: 0; flex: 1; height: 100%; }
+.settings-tabs { display: flex; flex-direction: column; gap: 6px; width: 170px; flex: none; }
+.control button.settings-tab { text-align: left; padding: 10px 14px; background: transparent; border: 1px solid transparent; color: #9fd4ea;
+  font: 600 13px var(--label-font); letter-spacing: .14em; text-transform: uppercase; }
+.control button.settings-tab:hover { border-color: var(--line); }
+.control button.settings-tab.on { border-color: var(--core); color: var(--core); background: rgba(var(--core-rgb), .08); box-shadow: inset 3px 0 0 var(--core); }
+.settings-body { flex: 1; min-width: 0; }
+.control button.settings-quit { margin-top: auto; }

@@ -672,7 +672,7 @@ pub fn run(handle: &AppHandle, name: &str, input: &Value) -> Option<(String, Res
     let done = match name {
         "jira_issues" => {
             let issues = ISSUES.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let note = if status().jira.is_empty() { Some("Jira is not set up in Config") } else { None };
+            let note = if status().jira.is_empty() { Some("Jira is not set up in Settings") } else { None };
             ("Looked at Jira".into(), Ok(json!({ "issues": issues, "note": note })))
         }
         "add_jira_issue" => {

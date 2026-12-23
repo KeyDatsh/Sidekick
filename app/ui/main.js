@@ -162,7 +162,13 @@ function draw() {
     deck.shell.input.toggleAttribute('data-focus', HOME_VIEWS.includes(ui.view) && !ui.snap.assistant.confirm);
   } else {
     const view = ROLE === 'tasks' ? hudOverlay : meetingOverlay;
-    root.replaceChildren(...view().filter(Boolean), ...[moveMenu()].filter(Boolean));
+    const nodes = [...view().filter(Boolean), ...[moveMenu()].filter(Boolean)];
+    // The HUD is replaced only when it changes: replacing it restarts its animations, which shows as a blink.
+    const sign = ROLE === 'tasks' ? nodes.map((n) => n.outerHTML.replace(/--phase:[^;"]*;?/g, '')).join('') : null;
+    if (sign === null || sign !== ui.hudSign) {
+      ui.hudSign = sign;
+      root.replaceChildren(...nodes);
+    }
   }
   const opened = root.querySelector('.menu button');
   if (opened && !root.querySelector('.menu').contains(document.activeElement)) opened.focus();
@@ -572,7 +578,7 @@ function folderLinks() {
   return box;
 }
 
-// Config: Jira Cloud, Gmail and Outlook (inbox.rs).
+// Settings: Jira Cloud, Gmail and Outlook (inbox.rs).
 function inboxSettings(s, save) {
   const inbox = ui.snap.inbox;
   const st = inbox.status;
@@ -1049,7 +1055,7 @@ const views = {
           h('span.dim', {}, [i.project, i.status, i.priority, i.due && `due ${i.due}`].filter(Boolean).join(' · '))),
         h('button.ghost', { onclick: act(() => open(i.url)), title: 'Open in Jira' }, 'Open'),
         h('button', { onclick: act(async () => { await call('add_jira_issue', { key: i.key }); toast(`${i.key} is in today's missions`, true); }) }, '+ Mission')))
-        : none(inbox.status.jira ? 'No open issues assigned to you.' : 'Jira is not set up yet: Config → Jira and mail.');
+        : none(inbox.status.jira ? 'No open issues assigned to you.' : 'Jira is not set up yet: Settings → Connections.');
     } else {
       const label = { mail: '', suggested: 'Suggested', added: 'Added', dismissed: 'Dismissed', new: 'Reading…' };
       body = inbox.mail.length ? inbox.mail.map((m) => h('div.inbox-row', {},
@@ -1066,7 +1072,7 @@ const views = {
         h('span.grow'),
         inbox.status.checked && h('span.dim', {}, `Checked ${inbox.status.checked}`),
         h('button.ghost', { disabled: inbox.status.checking, onclick: act(() => call('check_inbox')) }, inbox.status.checking ? 'Checking…' : 'Check now')),
-      !configured && none('Connect Jira, Gmail or Outlook in Config → Jira and mail.'),
+      !configured && none('Connect Jira, Gmail or Outlook in Settings → Connections.'),
       h('div.col.inbox-list', {}, body),
     ];
   },
@@ -1133,7 +1139,7 @@ const views = {
         from !== monday && h('button.ghost', { onclick: () => { ui.calFrom = null; draw(); } }, 'This week'),
         h('span.grow'),
         ui.calLoading && shown && h('span.dim', {}, 'Updating…'),
-        h('button.ghost', { onclick: () => go('settings'), title: 'Calendar links are set in Config → Calendar' }, 'Calendars')),
+        h('button.ghost', { onclick: () => { ui.settingsTab = 'connections'; go('settings'); }, title: 'Calendar links are set in Settings → Connections' }, 'Calendars')),
       h('div.col.cal-list', {}, body),
     ];
   },
@@ -1205,7 +1211,7 @@ const views = {
           'Subtitles stay visible when the window is inactive. Starting takes a few seconds: the models load into the GPU.')),
       pauseCard(),
       h('div.row', {}, ui.snap.meeting.gate.on
-        ? h('span.dim.grow', {}, `Hold ${hotkeyLabel(ui.snap.settings.pause_hotkey)}: the call cannot hear you, and the assistant translates your Ukrainian into English.`)
+        ? h('span.dim.grow', {}, `Hold ${hotkeyLabel(ui.snap.settings.voice_hotkey)}: the call cannot hear you, and the assistant translates your Ukrainian into English.`)
         : h('span.bad.grow', {}, ui.snap.meeting.gate.note)),
     ];
   },
@@ -1257,14 +1263,14 @@ const views = {
       return input;
     };
     const section = (title, note, ...body) => h('section.group', {}, h('h2', {}, title), note && h('span.dim.note', {}, note), ...body);
-    return [
-      header(),
-      h('div.scroll', { style: 'gap:12px' },
+    // Tabs: each a list of sections, drawn only when chosen.
+    const tabs = [
+      ['general', 'General', () => [
         section('Hotkeys', 'Click a field and press the new combination.',
           h('div.row', {}, h('label.col.grow', {}, 'Activate window', hotkey('toggle_hotkey')),
             h('label.col.grow', {}, 'Task from clipboard', hotkey('quick_hotkey')),
-            h('label.col.grow', {}, 'Meeting pause (hold)', hotkey('pause_hotkey')),
-            h('label.col.grow', {}, 'Voice command (hold)', hotkey('voice_hotkey')))),
+            h('label.col.grow', { title: 'In the Meeting mode or during subtitles: the call hears silence and your Ukrainian is translated into English. Otherwise: a voice command.' },
+              'Voice command · meeting translation (hold)', hotkey('voice_hotkey')))),
         section('Voice', 'Speech recognition runs on this PC (about 1.6 GB of video memory while on). Replies are spoken in English.',
           h('label.row', {}, h('input', { type: 'checkbox', checked: s.voice, onchange: (e) => { s.voice = e.target.checked; save(); } }),
             `Voice commands: hold ${hotkeyLabel(s.voice_hotkey)} and speak`),
@@ -1293,6 +1299,33 @@ const views = {
             });
             return h('label.col', {}, h('div.row', {}, h('span.grow', {}, 'Machine effect (metallic tone and chorus; 0: a plain voice)'), value), input);
           })()),
+        section('Claude', 'Writes the daily report entries.',
+          claudeLogin(),
+          h('div.col', {}, h('label', {}, 'Or a Claude API key (kept in Windows Credential Manager)'),
+            h('div.row', {}, keyInput, h('button', { onclick: act(async () => {
+              await call('set_api_key', { key: keyInput.value });
+              toast(keyInput.value.trim() ? 'Key saved' : 'Key removed', true);
+              loadAuth();
+            }) }, 'Save')))),
+        section('HUD and subtitles', 'The HUD (the core, the mode, the air raid shield and icons for what waits) and the meeting subtitles ' +
+          'stay on top of everything, semi-transparent, and the mouse passes through them.',
+          h('div.row', {},
+            h('label.col.grow', {}, 'HUD corner', h('select', { onchange: (e) => { s.hud_corner = e.target.value; save(); } },
+              [['top-right', 'Top right'], ['top-left', 'Top left'], ['bottom-right', 'Bottom right'], ['bottom-left', 'Bottom left']]
+                .map(([v, label]) => h('option', { value: v, selected: s.hud_corner === v }, label)))),
+            h('label.col.grow', {}, 'HUD monitor', h('select', { onchange: (e) => { s.hud_monitor = e.target.value; save(); } },
+              h('option', { value: '', selected: !s.hud_monitor }, 'Main monitor'),
+              ui.snap.monitors.map((m, i) => h('option', { value: m, selected: s.hud_monitor === m }, `Monitor ${i + 1} · ${m.replace(/^\\\\.\\/, '')}`))))),
+          h('label.col', {}, 'Opacity of the HUD and subtitles', slider('opacity', '--opacity')),
+          h('div.row', {},
+            h(`button${ui.layout ? '.primary' : ''}`, { onclick: () => call('set_layout', { on: !ui.layout }).catch(console.error) },
+              ui.layout ? 'Done' : 'Move and resize the subtitles'),
+            ui.layout && h('span.dim.grow', {}, 'Drag the subtitles window with the mouse; its edges resize it. During a call it moves to the call’s monitor.')),
+          h('label.row', {}, h('input', { type: 'checkbox', checked: s.show_in_capture,
+            onchange: (e) => { s.show_in_capture = e.target.checked; save(); } }),
+            'Show Sidekick windows when sharing the screen')),
+      ]],
+      ['work', 'Work', () => [
         section('Automation', 'Tasks follow Claude Code work by themselves: a ticket worked on becomes a task in progress, ' +
           'and folders named like a project are linked to it.',
           h('div.row', {},
@@ -1310,11 +1343,29 @@ const views = {
             })),
             h('span.grow'),
             h('button.ghost', { onclick: act(async () => { await call('update_work_items'); toast('Work items updated', true); }) }, 'Update work items now'))),
+        section('Projects', 'New ones are added when you create a task.',
+          h('div.col', { style: 'gap:2px' }, ui.snap.projects.map((p) => h('div.row', {}, h('span.grow.clip', {}, projectLabel(p.id)),
+            h('button.ghost', { onclick: act(() => call('archive_project', { id: p.id })) }, 'Archive'))))),
+        section('Claude Code folders', 'Which project the work in each folder counts towards. ✕: forget it, and the report asks again.',
+          folderLinks()),
+      ]],
+      ['apps', 'Apps', () => [
+        section('Startup and work apps', '“Start work” opens these apps, “Finish work” and Chill close them.',
+          workAppsSettings(s, save)),
+        section('Evening apps', 'Chill and Mix open these. Chill also closes the work apps; Mix keeps them.',
+          appList(s, 'evening_apps', save)),
+        section('Always open', 'Opened with the work and the evening apps and never closed with them. Only Shutdown, which turns the PC off, closes them.',
+          appList(s, 'always_apps', save)),
+      ]],
+      ['connections', 'Connections', () => [
         section('Calendar', 'Private iCal links, one per line; the Calendar module shows them by week. Google Calendar: calendar.google.com → ' +
           '⚙ Settings → under “Settings for my calendars” the calendar → Integrate calendar → “Secret address in iCal format” (each calendar has its own). ' +
           'Outlook: Settings → Calendar → Shared calendars → Publish → ICS. A spoken heads-up comes 5 minutes before each event.',
           h('textarea', { value: s.calendar_urls, rows: 2, placeholder: 'https://calendar.google.com/calendar/ical/…/basic.ics',
             onchange: (e) => { s.calendar_urls = e.target.value; save(); } })),
+        section('Jira and mail', 'Your open Jira issues show in Inbox. New unread mail is read by Claude, and what asks you to do something becomes a suggested task to add or dismiss. ' +
+          'Mail is only read, never marked read or changed. Tokens and passwords are kept in Windows Credential Manager.',
+          inboxSettings(s, save)),
         section('Limits', 'The deck shows Claude Code\'s plan limits (5 hours and the week) and the Claude API\'s rate limits. ' +
           'Claude Code gives its limits only to its status line, so Sidekick becomes that command: your current status line still shows ' +
           '(Sidekick runs it), and your Claude Code settings are backed up first. Pro, Max and Ultra plans only.',
@@ -1323,9 +1374,6 @@ const views = {
             deck.status?.limits?.connected
               ? h('button.ghost', { onclick: act(async () => { await call('disconnect_claude_limits'); toast('Your previous status line is back', true); }) }, 'Disconnect')
               : h('button', { onclick: act(async () => { await call('connect_claude_limits'); toast('Connected: limits show after Claude Code\'s next reply', true); }) }, 'Connect Claude Code'))),
-        section('Jira and mail', 'Your open Jira issues show in Inbox. New unread mail is read by Claude, and what asks you to do something becomes a suggested task to add or dismiss. ' +
-          'Mail is only read, never marked read or changed. Tokens and passwords are kept in Windows Credential Manager.',
-          inboxSettings(s, save)),
         section('claude.ai chats', 'Chats on claude.ai (browser and desktop app) are read from the data export: ' +
           'claude.ai → Settings → Privacy → Export data sends a link to a data-….zip. The newest one in the folder below is used.',
           h('label.col', {}, 'Folder with the export', h('input', { value: s.chats_dir, placeholder: 'Downloads',
@@ -1336,29 +1384,8 @@ const views = {
           h('div.row', {}, h('span.grow'),
             h('button.ghost', { onclick: act(async () => { await call('request_chats_export'); toast('Claude Code is requesting the export in Chrome. It takes about 15 minutes.', true); }) },
               'Request an export now'))),
-        section('HUD and subtitles', 'The HUD’s pods (status, the assistant, protocols, reminders, missions) and the meeting subtitles ' +
-          'stay on top of everything, semi-transparent, and the mouse passes through them.',
-          h('div.row', {},
-            h('label.col.grow', {}, 'HUD corner', h('select', { onchange: (e) => { s.hud_corner = e.target.value; save(); } },
-              [['top-right', 'Top right'], ['top-left', 'Top left'], ['bottom-right', 'Bottom right'], ['bottom-left', 'Bottom left']]
-                .map(([v, label]) => h('option', { value: v, selected: s.hud_corner === v }, label)))),
-            h('label.col.grow', {}, 'HUD monitor', h('select', { onchange: (e) => { s.hud_monitor = e.target.value; save(); } },
-              h('option', { value: '', selected: !s.hud_monitor }, 'Main monitor'),
-              ui.snap.monitors.map((m, i) => h('option', { value: m, selected: s.hud_monitor === m }, `Monitor ${i + 1} · ${m.replace(/^\\\\.\\/, '')}`))))),
-          h('label.col', {}, 'Opacity of the pods and subtitles', slider('opacity', '--opacity')),
-          h('div.row', {},
-            h(`button${ui.layout ? '.primary' : ''}`, { onclick: () => call('set_layout', { on: !ui.layout }).catch(console.error) },
-              ui.layout ? 'Done' : 'Move and resize the subtitles'),
-            ui.layout && h('span.dim.grow', {}, 'Drag the subtitles window with the mouse; its edges resize it. During a call it moves to the call’s monitor.')),
-          h('label.row', {}, h('input', { type: 'checkbox', checked: s.show_in_capture,
-            onchange: (e) => { s.show_in_capture = e.target.checked; save(); } }),
-            'Show Sidekick windows when sharing the screen')),
-        section('Startup and work apps', '“Start work” opens these apps, “Finish work” and Chill close them.',
-          workAppsSettings(s, save)),
-        section('Evening apps', 'Chill and Mix open these. Chill also closes the work apps; Mix keeps them.',
-          appList(s, 'evening_apps', save)),
-        section('Always open', 'Opened with the work and the evening apps and never closed with them. Only Shutdown, which turns the PC off, closes them.',
-          appList(s, 'always_apps', save)),
+      ]],
+      ['meetings', 'Meetings', () => [
         section('Meetings', 'EN → UA subtitles and UA → EN pause mode.',
           h('label.col', {}, 'Models folder',
             h('input', { value: s.models_dir, placeholder: ui.snap.meeting.default_models_dir,
@@ -1368,20 +1395,16 @@ const views = {
           h(ui.snap.meeting.gate.on ? 'span.dim' : 'span.bad', {}, ui.snap.meeting.gate.on
             ? `Audio goes ${ui.snap.meeting.gate.note}. In your call app, choose “CABLE Output” as the microphone.`
             : ui.snap.meeting.gate.note)),
-        section('Claude', 'Writes the daily report entries.',
-          claudeLogin(),
-          h('div.col', {}, h('label', {}, 'Or a Claude API key (kept in Windows Credential Manager)'),
-            h('div.row', {}, keyInput, h('button', { onclick: act(async () => {
-              await call('set_api_key', { key: keyInput.value });
-              toast(keyInput.value.trim() ? 'Key saved' : 'Key removed', true);
-              loadAuth();
-            }) }, 'Save')))),
-        section('Claude Code folders', 'Which project the work in each folder counts towards. ✕: forget it, and the report asks again.',
-          folderLinks()),
-        section('Projects', 'New ones are added when you create a task.',
-          h('div.col', { style: 'gap:2px' }, ui.snap.projects.map((p) => h('div.row', {}, h('span.grow.clip', {}, projectLabel(p.id)),
-            h('button.ghost', { onclick: act(() => call('archive_project', { id: p.id })) }, 'Archive')))))),
-      h('div.row', {}, h('span.grow'), h('button.ghost', { onclick: () => invoke('quit') }, 'Quit Sidekick')),
+      ]],
+    ];
+    const tab = tabs.find(([id]) => id === ui.settingsTab) || tabs[0];
+    return [
+      h('div.settings', {},
+        h('nav.settings-tabs', { ariaLabel: 'Settings' },
+          tabs.map(([id, label]) => h(`button.settings-tab${tab[0] === id ? '.on' : ''}`, { onclick: () => { ui.settingsTab = id; draw(); } }, label)),
+          h('span.grow'),
+          h('button.ghost.settings-quit', { onclick: () => invoke('quit') }, 'Quit Sidekick')),
+        h('div.scroll.settings-body', { style: 'gap:12px' }, tab[2]())),
     ];
   },
 };

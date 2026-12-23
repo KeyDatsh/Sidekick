@@ -222,6 +222,11 @@ The app is Tauri v2 with a plain-JS UI (`ui/main.js`, `ui/style.css`). The backe
 
 **Stage 15 — The HUD shows only icons: done (2026-12-23).** No text pods any more (no replies, protocol steps, reminders or mail on the HUD). The one block holds the Jarvis core, the mode, the air raid shield, and an icon for each thing waiting in Sidekick, only while it waits: a question for yes/no (amber, blinking), a reply just given (for 25 s), unread mail (with the count), tasks from mail to check (with the count), reminders due within the hour. Off duty keeps only the question and the reply. The details are on the deck.
 
+**Stage 16 — One hold key, tabbed settings, a steady HUD: done (2026-12-23).**
+- The meeting pause key is gone: the voice key, held, pauses the call and translates in a meeting (the Meeting mode, or subtitles running) and is a voice command otherwise. The release ends what the press started.
+- Settings open from a gear by the clock (no Config module in the bar) and are split into tabs: General (hotkeys, voice, Claude, HUD), Work (automation, projects, folders), Apps, Connections (calendar, Jira and mail, limits, claude.ai chats), Meetings.
+- The HUD is replaced only when what it shows changes (it blinked whenever any window reloaded), its core runs the deck's animation at half speed and carries its motion across redraws, and the alert icons pulse more slowly.
+
 The redesign brief is complete. Not verified by ear or live: the cues, the scheduled briefing and shutdown, and the protocols Meeting prep, Debrief and Shutdown.
 
 ## Open design questions

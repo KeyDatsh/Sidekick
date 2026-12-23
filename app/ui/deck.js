@@ -9,7 +9,7 @@
 // Modules of the deck, in the order of the top bar. 'deck' is the home: the Core and the conversation.
 const DECK_NAV = [
   ['deck', 'Deck'], ['tasks', 'Missions'], ['inbox', 'Inbox'], ['calendar', 'Calendar'], ['report', 'Debrief'], ['notes', 'Memory'],
-  ['transcript', 'Transcript'], ['meeting', 'Meeting'], ['settings', 'Config'],
+  ['transcript', 'Transcript'], ['meeting', 'Meeting'],
 ];
 const HOME_VIEWS = ['deck', 'start'];
 // How long a failed reply keeps the Core red.
@@ -102,6 +102,11 @@ function deckShell() {
   if (deck.shell) return deck.shell;
   const s = {};
   s.clock = h('div.clock');
+  // Settings: a gear by the clock, not a module in the bar.
+  s.gear = h('button.gear', { title: 'Settings', ariaLabel: 'Settings', onclick: () => go(ui.view === 'settings' ? 'deck' : 'settings') },
+    svg('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' },
+      svg('path', { d: 'M12 8.6a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8z', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7 }),
+      svg('path', { d: 'M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.6-2-3.4-2.4 1a7.5 7.5 0 0 0-2.6-1.5L14 2.5h-4l-.4 2.5A7.5 7.5 0 0 0 7 6.5l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 3l-2 1.6 2 3.4 2.4-1a7.5 7.5 0 0 0 2.6 1.5l.4 2.5h4l.4-2.5a7.5 7.5 0 0 0 2.6-1.5l2.4 1 2-3.4z', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7, 'stroke-linejoin': 'round' })));
   s.date = h('div.clock-date');
   s.nav = h('nav.deck-nav', { ariaLabel: 'Deck modules' });
   s.modes = h('div.modes', { role: 'group', ariaLabel: 'Mode' });
@@ -139,6 +144,7 @@ function deckShell() {
       s.modes,
       h('div.topline'),
       s.nav,
+      s.gear,
       h('div.clock-box', {}, s.clock, s.date)),
     h('div.deck-body', {}, s.left, s.center,
       h('div.deck-side.right', {},
@@ -190,6 +196,7 @@ function paintNav() {
   const current = ui.view === 'start' ? 'deck' : ['edit', 'quick', 'ai'].includes(ui.view) ? 'tasks' : ui.view;
   s.nav.replaceChildren(...DECK_NAV.map(([view, text]) => h(`button.nav${current === view ? '.on' : ''}${view === 'meeting' && meeting.status.running ? '.live' : ''}`,
     { onclick: () => go(view), ariaCurrent: current === view ? 'page' : 'false' }, text)));
+  s.gear.classList.toggle('on', current === 'settings');
 }
 
 // Work, Focus, Meeting, Off duty: how much Sidekick shows and interrupts (protocols.rs).
@@ -407,7 +414,7 @@ function startProtocol() {
       h('button.hud-btn.solid', { onclick: startWork, disabled: !!ui.work, 'data-focus': '' }, ui.work ? 'Opening…' : 'Start work'),
       h('button.hud-btn', { onclick: next, disabled: !!ui.work }, 'Continue'),
       h('button.hud-btn.quiet', { onclick: () => invoke('quit') }, 'Close Sidekick')),
-    h('div.proto-sub', {}, apps.length ? `Start work opens ${apps.map((a) => a.name).join(', ')}.` : 'Work apps are set in Config.'));
+    h('div.proto-sub', {}, apps.length ? `Start work opens ${apps.map((a) => a.name).join(', ')}.` : 'Work apps are set in Settings → Apps.'));
 }
 
 function paintCore() {
@@ -558,7 +565,7 @@ function paintLimits(l, meter) {
     !l.connected && h('div.limit-connect', {},
       h('span.hud-empty', {}, 'Claude Code gives its limits to its status line.'),
       h('button.hud-btn.small', {
-        title: 'Makes Sidekick Claude Code\'s status line (your current one keeps showing; Config → Limits undoes it)',
+        title: 'Makes Sidekick Claude Code\'s status line (your current one keeps showing; Settings → Connections → Limits undoes it)',
         onclick: () => invoke('connect_claude_limits').then(() => toast('Connected: limits show after Claude Code\'s next reply', true), (e) => toast(String(e))),
       }, 'Connect')),
     h('div.limit-head', {}, h('span', {}, 'Claude API · left'), a && h('span.dim', {}, ago(a.at))),

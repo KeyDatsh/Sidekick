@@ -70,17 +70,19 @@ impl App {
 struct Hotkeys {
     toggle: Shortcut,
     quick: Shortcut,
-    /// Held down: the call hears silence and the assistant translates what you say.
-    pause: Shortcut,
-    /// Held down: the assistant listens.
+    /// Held down: the assistant listens; in a meeting, the call hears silence and the assistant translates
+    /// what you say instead.
     voice: Shortcut,
 }
 
 impl Hotkeys {
-    fn all(&self) -> [Shortcut; 4] {
-        [self.toggle, self.quick, self.pause, self.voice]
+    fn all(&self) -> [Shortcut; 3] {
+        [self.toggle, self.quick, self.voice]
     }
 }
+
+/// What the held voice key started, so that its release ends the same: 0 nothing, 1 voice, 2 the pause.
+static HELD_AS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Settings {
@@ -94,7 +96,6 @@ struct Settings {
     hud_monitor: String,
     /// Folder with the speech models; empty means the default, see `models_dir`.
     models_dir: String,
-    pause_hotkey: String,
     /// Part of the microphone's name; empty: the Windows default.
     mic_device: String,
     /// Part of the virtual cable's playback device name.
@@ -155,7 +156,6 @@ impl Settings {
             hud_corner: get("hud_corner", "top-right"),
             hud_monitor: get("hud_monitor", ""),
             models_dir: get("models_dir", ""),
-            pause_hotkey: get("pause_hotkey", "Ctrl+Alt+KeyP"),
             mic_device: get("mic_device", ""),
             cable_device: get("cable_device", "CABLE Input"),
             show_in_capture: get("show_in_capture", "0") == "1",
@@ -193,7 +193,6 @@ impl Settings {
         let keys = Hotkeys {
             toggle: parse(&self.toggle_hotkey)?,
             quick: parse(&self.quick_hotkey)?,
-            pause: parse(&self.pause_hotkey)?,
             voice: parse(&self.voice_hotkey)?,
         };
         let all = keys.all();
@@ -888,7 +887,6 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Cmd<
     db.set_setting("toggle_hotkey", &settings.toggle_hotkey).map_err(err)?;
     db.set_setting("quick_hotkey", &settings.quick_hotkey).map_err(err)?;
     db.set_setting("models_dir", settings.models_dir.trim()).map_err(err)?;
-    db.set_setting("pause_hotkey", &settings.pause_hotkey).map_err(err)?;
     db.set_setting("voice_hotkey", &settings.voice_hotkey).map_err(err)?;
     let report_time = settings.report_time.trim();
     if !report_time.is_empty() && chrono::NaiveTime::parse_from_str(report_time, "%H:%M").is_err() {
@@ -1015,11 +1013,18 @@ fn quit(handle: AppHandle) {
 fn on_hotkey(handle: &AppHandle, pressed: &Shortcut, state: ShortcutState) {
     let app = handle.state::<App>();
     let keys = *app.hotkeys.lock().unwrap_or_else(|e| e.into_inner());
-    if keys.is_some_and(|k| k.pause == *pressed) {
-        return pause(handle, state == ShortcutState::Pressed);
-    }
+    // One key: in a meeting (its mode, or subtitles running) it pauses the call and translates; else the
+    // assistant listens. The release ends what the press started, even if the mode changed meanwhile.
     if keys.is_some_and(|k| k.voice == *pressed) {
-        return voice::key(handle, state == ShortcutState::Pressed);
+        let down = state == ShortcutState::Pressed;
+        let as_pause = if down {
+            let meeting = app.meeting.status().running || protocols::mode(&app).mode == "meeting";
+            HELD_AS.store(if meeting { 2 } else { 1 }, Relaxed);
+            meeting
+        } else {
+            HELD_AS.swap(0, Relaxed) == 2
+        };
+        return if as_pause { pause(handle, down) } else { voice::key(handle, down) };
     }
     if state != ShortcutState::Pressed {
         return;
