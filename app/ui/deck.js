@@ -90,6 +90,9 @@ function coreSphere(el) {
   let spin = 0;
   let speed = 0.12;
   const spins = RINGS.map(() => Math.random());
+  // Each ring's plane also turns, about the vertical axis and about x, one way or the other in turn,
+  // so the rings move against each other: the angles turned so far.
+  const tumble = RINGS.map(() => [0, 0]);
 
   const build = (small) => {
     const count = small ? 22 : 86;
@@ -174,7 +177,13 @@ function coreSphere(el) {
     const w = world;
     speed += (conf.spin - speed) * Math.min(1, dt * 2);
     spin += speed * dt;
-    RINGS.forEach((o, i) => { spins[i] += dt * (o.spin || 0) * (speed / 0.12); });
+    RINGS.forEach((o, i) => {
+      const k = speed / 0.12;
+      spins[i] += dt * (o.spin || 0) * k;
+      const way = i % 2 ? -1 : 1;
+      tumble[i][0] += dt * way * (0.05 + 0.025 * (i % 3)) * k;
+      tumble[i][1] += dt * -way * (0.09 + 0.03 * ((i + 1) % 3)) * k;
+    });
     if (Math.random() < (conf.rate + mic * 40) * dt) fire(Math.random() < 0.3 ? 0 : Math.floor(Math.random() * w.nodes.length), now);
     if (beat > lastBeat + 0.15) for (let i = 0; i < 3 + beat * 7; i++) fire(0, now);
     lastBeat = beat;
@@ -224,11 +233,12 @@ function coreSphere(el) {
     const flash = 1 + 1.6 * Math.exp(-(now - ringFlash) / 450);
     // The rings: far pieces before the sphere, near ones after it. Each is drawn in short runs, each
     // run as bright as it is near, as a soft glow under a fine bright line.
-    const ringPoint = (o, ang) => {
+    const ringPoint = (o, ang, n) => {
+      const ta = o.a + tumble[n][0];
       const x = Math.cos(ang) * o.r; const z = Math.sin(ang) * o.r;
-      const y1 = (o.yc || 0) * Math.cos(o.a) - z * Math.sin(o.a);
-      const z1 = (o.yc || 0) * Math.sin(o.a) + z * Math.cos(o.a);
-      const b = o.b;
+      const y1 = (o.yc || 0) * Math.cos(ta) - z * Math.sin(ta);
+      const z1 = (o.yc || 0) * Math.sin(ta) + z * Math.cos(ta);
+      const b = o.b + tumble[n][1];
       return view(x * Math.cos(b) + z1 * Math.sin(b), y1, -x * Math.sin(b) + z1 * Math.cos(b));
     };
     const rings = (near) => {
@@ -242,7 +252,7 @@ function coreSphere(el) {
           // In three paths by depth, one fill each.
           const paths = [new Path2D(), new Path2D(), new Path2D()];
           for (let i = 0; i < o.dots; i++) {
-            const p = ringPoint(o, (i / o.dots) * Math.PI * 2 + shift);
+            const p = ringPoint(o, (i / o.dots) * Math.PI * 2 + shift, n);
             if ((p[2] >= 0) !== near) continue;
             const [px, py, z, k] = project(p);
             const r = Math.max(0.7, dpr * o.width * 0.75 * k);
@@ -258,7 +268,7 @@ function coreSphere(el) {
         const runs = 6;
         for (let run = 0; run < runs; run++) {
           const from = (run * steps) / runs;
-          const mid = ringPoint(o, ((from + steps / runs / 2) / steps) * Math.PI * 2 + shift);
+          const mid = ringPoint(o, ((from + steps / runs / 2) / steps) * Math.PI * 2 + shift, n);
           if ((mid[2] >= 0) !== near) continue;
           const d = depthOf(mid[2]);
           ctx.beginPath();
@@ -267,7 +277,7 @@ function coreSphere(el) {
             const u = i / steps;
             const on = !o.dash || ((u * o.dash[0]) % 1) < o.dash[1];
             if (!on) { open = false; continue; }
-            const [px, py] = project(ringPoint(o, u * Math.PI * 2 + shift));
+            const [px, py] = project(ringPoint(o, u * Math.PI * 2 + shift, n));
             if (open) ctx.lineTo(px, py); else { ctx.moveTo(px, py); open = true; }
           }
           ctx.strokeStyle = col(c, o.alpha * d * 0.22 * flash);
