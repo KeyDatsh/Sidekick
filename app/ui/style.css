@@ -580,7 +580,7 @@ button.icon.on { background: rgba(255,255,255,.08); color: #fff; }
 .tasks[data-mode="focus"] { --core: #b48cff; --core-rgb: 180, 140, 255; }
 .tasks[data-mode="meeting"] { --core: #4fe3c1; --core-rgb: 79, 227, 193; }
 .tasks[data-mode="off"] { --core: #8fb0c4; --core-rgb: 143, 176, 196; }
-.tasks[data-mode="chill"], .tasks[data-mode="mix"] { --core: #ff7ad9; --core-rgb: 255, 122, 217; }
+.tasks[data-mode="chill"] { --core: #ff7ad9; --core-rgb: 255, 122, 217; }
 .pod.status.state-authorize { --core: #ffb547; --core-rgb: 255, 181, 71; }
 .pod.status.state-listening { --core: #ff6b5e; --core-rgb: 255, 107, 94; }
 .pod.status.compact { width: auto; align-self: flex-start; gap: 12px; padding: 8px 14px 8px 10px; }
@@ -595,8 +595,8 @@ button.icon.on { background: rgba(255,255,255,.08); color: #fff; }
 .air-icon.green { color: #4fe39a; filter: drop-shadow(0 0 3px rgba(79,227,154,.45)); }
 .air-icon.yellow { color: #ffcf3f; filter: drop-shadow(0 0 5px rgba(255,207,63,.6)); }
 .air-icon.red { color: #ff4d4d; filter: drop-shadow(0 0 7px rgba(255,77,77,.85)); }
-.air-icon.red .air-shield { fill-opacity: .3; animation: air-glow 1.2s ease-in-out infinite; }
-.air-icon.red::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 2px solid #ff4d4d; animation: air-ring 1.6s ease-out infinite; }
+.air-icon.red .air-shield { fill-opacity: .3; animation: air-glow 2.6s ease-in-out infinite; }
+.air-icon.red::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 2px solid #ff4d4d; animation: air-ring 3.4s ease-out infinite; }
 .air-icon.unknown { color: #6f8796; }
 @keyframes air-glow { 50% { fill-opacity: .55; } }
 @keyframes air-ring { from { transform: scale(.7); opacity: .9; } to { transform: scale(1.5); opacity: 0; } }
@@ -607,7 +607,28 @@ button.icon.on { background: rgba(255,255,255,.08); color: #fff; }
 .hud-icon.mail { color: #ffb08a; }
 .hud-icon.check { color: #ffcf3f; }
 .hud-icon.bell { color: #ffd27a; }
-.hud-icon.ask { color: #ffb547; animation: air-blink 1.1s ease-in-out infinite; }
+.hud-icon.ask { color: #ffb547; animation: air-blink 2.4s ease-in-out infinite; }
 .hud-icon.reply { color: var(--core); }
 .hud-icon.reply.error { color: #ff6b5e; }
 @keyframes air-blink { 50% { opacity: .4; } }
+/* The HUD's core: the deck's animation, at half speed. --phase (set when it is drawn) carries the
+   motion on across redraws instead of restarting it. */
+.core.hud .core-art g, .core.hud .core-glow, .core.hud .core-centre { animation-delay: var(--phase, 0s); }
+.core.hud .spin-a { animation-duration: 120s; }
+.core.hud .spin-b { animation-duration: 72s; }
+.core.hud .spin-c { animation-duration: 36s; }
+.core.hud .spin-d { animation-duration: 18s; }
+.core.hud .core-glow, .core.hud .core-centre { animation-duration: 9s; }
+.state-thinking .core.hud .spin-a { animation-duration: 16s; }
+.state-thinking .core.hud .spin-b { animation-duration: 10s; }
+.state-thinking .core.hud .spin-c { animation-duration: 4.8s; }
+.state-thinking .core.hud .spin-d { animation-duration: 2.4s; }
+.state-listening .core.hud .spin-c { animation-duration: 16s; }
+.state-authorize .core.hud .core-centre { animation-duration: 2.2s; }
+.tasks[data-mode="off"] .state-idle .core.hud .core-art g { animation-duration: 320s; }
+.tasks[data-mode="chill"] .state-idle .core.hud .core-art g { animation-duration: 180s; }
+/* Mix, as on the deck: the cyan core with rose rings. */
+.tasks[data-mode="mix"] .pod.status:not(.state-authorize):not(.state-listening) .core.hud .spin-b,
+.tasks[data-mode="mix"] .pod.status:not(.state-authorize):not(.state-listening) .core.hud .spin-d { color: #ff7ad9; }
+.tasks[data-mode="mix"] .pod.status:not(.state-authorize):not(.state-listening) .core.hud .core-glow {
+  background: radial-gradient(circle, rgba(79, 216, 255, .5), rgba(255, 122, 217, .22) 55%, rgba(255, 122, 217, 0) 72%); }

@@ -31,10 +31,18 @@ function statusPod() {
   const focusLeft = mode === 'focus' && ui.snap.mode.focus_until
     ? Math.max(0, Math.round((new Date(ui.snap.mode.focus_until.replace(' ', 'T')) - new Date()) / 60_000)) : null;
   return hudPod(`status.compact.state-${hudState()}`,
-    coreElement('hud'),
+    hudCore(),
     h(`span.pod-mode.mode-${mode}`, {}, focusLeft !== null ? `Focus · ${focusLeft} min` : MODE_LABEL[mode] || mode),
     ...waitingIcons(mode),
     airIcon());
+}
+
+// The deck's core, small. Each animation is set back by the time since a fixed moment, so a redraw
+// takes the motion up where it was instead of starting it again.
+function hudCore() {
+  const el = coreElement('hud');
+  el.style.setProperty('--phase', `-${((Date.now() / 1000) % 1_000_000).toFixed(2)}s`);
+  return el;
 }
 
 // An icon of strokes, with a count when there is more than one.
