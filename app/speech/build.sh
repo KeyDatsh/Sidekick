@@ -16,7 +16,7 @@ export CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded CMAKE_POLICY_DEFAULT_CMP0091=NEW
 export CUDAARCHS=86
 export CMAKE_TOOLCHAIN_FILE="$(cygpath -m "$here")/msvc-release.cmake"
 export PATH="/c/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin:/c/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9/bin:$PATH"
-# Shared with prototypes/speech-rs: the same flags, so whisper.cpp and CTranslate2 compile once.
+# Its own target dir, kept between builds: whisper.cpp and CTranslate2 take long to compile with CUDA.
 target="$here/../../target/speech"
 
 if [ "${1:-}" = test ]; then
