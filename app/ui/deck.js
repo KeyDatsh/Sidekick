@@ -8,7 +8,7 @@
 
 // Modules of the deck, in the order of the top bar. 'deck' is the home: the Core and the conversation.
 const DECK_NAV = [
-  ['deck', 'Deck'], ['tasks', 'Missions'], ['inbox', 'Inbox'], ['calendar', 'Calendar'], ['report', 'Debrief'], ['notes', 'Memory'],
+  ['deck', 'Deck'], ['tasks', 'Missions'], ['inbox', 'Inbox'], ['calendar', 'Calendar'], ['report', 'Debrief'], ['notes', 'Memory'], ['library', 'Library'],
   ['transcript', 'Transcript'], ['meeting', 'Meeting'],
 ];
 const HOME_VIEWS = ['deck', 'start'];

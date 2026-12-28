@@ -84,7 +84,7 @@ is spoken aloud, so keep it to what the user needs. After the English reply writ
 ===UK=== and then the same reply translated into Ukrainian.
 
 Sidekick is your own program: everything the user can do in it you can do with your tools (tasks, \
-projects, folders, notes, reminders, modes, protocols, meetings, mail suggestions), and the pc tools reach \
+projects, folders, notes, reminders, the library, modes, protocols, meetings, mail suggestions), and the pc tools reach \
 the rest of the PC. Never tell the user to do something by hand that a tool can do.
 
 You manage the user's to-do list: tasks belong to a day (or to the 'later' list) and to a project of a \
@@ -94,6 +94,14 @@ Toyber): match them to the project that sounds closest, use its spelling, and li
 When the user asks what was done on a day, read the day's report. Notes keep things to \
 remember; reminders go off at a time with a sound and a spoken message. Use web search for facts you do \
 not know or that change (news, prices, docs, weather).
+
+The user keeps a library of useful things (repositories, tools, articles, videos) with a category and tags \
+each. When asked to look at a Telegram channel, an article, a video or a repository and keep what is useful, \
+read it with read_source (for a channel, its posts; read older ones when asked for more), look at \
+library_overview, then save each thing worth keeping with save_to_library: the link to the thing itself, a \
+short summary, an existing category when one fits and a few tags. Do not save what is already there unless \
+something changed, and skip ads and posts with nothing useful. Then say briefly what you kept. To find \
+something, use search_library.
 
 You can act on the Windows PC with the pc tools: open apps, sites, files and folders, switch and close \
 windows, control media and volume, read and click controls in windows, take screenshots and, when nothing \
@@ -404,6 +412,7 @@ fn tools() -> Value {
     ];
     tools.extend(pc::tools());
     tools.extend(crate::inbox::tools());
+    tools.extend(crate::library::tools());
     tools.push(json!({ "type": "web_search_20260318", "name": "web_search", "max_uses": 5 }));
     tools.push(json!({ "type": "web_fetch_20260318", "name": "web_fetch", "max_uses": 3 }));
     Value::Array(tools)
@@ -600,6 +609,9 @@ fn run(handle: &AppHandle, name: &str, input: &Value) -> (String, Result<Value, 
         return done;
     }
     if let Some(done) = crate::inbox::run(handle, name, input) {
+        return done;
+    }
+    if let Some(done) = crate::library::run(handle, name, input) {
         return done;
     }
     let state = handle.state::<App>();

@@ -99,6 +99,18 @@ CREATE TABLE IF NOT EXISTS mail (  -- unread mail from Gmail and Outlook (inbox.
     project_id INTEGER,
     UNIQUE (account, message_id)
 );
+CREATE TABLE IF NOT EXISTS library (  -- useful things the user keeps: repos, articles, videos, tools (library.rs)
+    id INTEGER PRIMARY KEY,
+    url TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',  -- what it is and what it is good for
+    kind TEXT NOT NULL DEFAULT 'other', -- repo, tool, article, video, post, other
+    category TEXT NOT NULL DEFAULT '',
+    tags TEXT NOT NULL DEFAULT '',     -- lowercase, comma separated
+    source TEXT NOT NULL DEFAULT '',   -- where it was found: a channel, an article
+    meta TEXT NOT NULL DEFAULT '',     -- such as stars and language of a repo
+    added TEXT NOT NULL                -- YYYY-MM-DD HH:MM
+);
 ";
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -171,6 +183,21 @@ fn urlish(text: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+/// An entry of the library (library.rs).
+#[derive(Serialize, Debug, Clone, Default, PartialEq)]
+pub struct LibraryItem {
+    pub id: i64,
+    pub url: String,
+    pub title: String,
+    pub summary: String,
+    pub kind: String,
+    pub category: String,
+    pub tags: Vec<String>,
+    pub source: String,
+    pub meta: String,
+    pub added: String,
 }
 
 #[derive(Serialize, Debug, Clone)]
@@ -560,6 +587,55 @@ impl Db {
         let cutoff = (chrono::Local::now() - chrono::Duration::days(30)).to_rfc3339();
         self.0.execute("DELETE FROM mail WHERE at < ?1 AND state != 'suggested'", [cutoff])?;
         Ok(())
+    }
+
+    // Library
+
+    /// Keeps an entry; one already kept under the same link is updated instead. The id, and whether it was new.
+    pub fn save_library(&self, it: &LibraryItem) -> Res<(i64, bool)> {
+        let existing: Option<i64> = self.0.query_row("SELECT id FROM library WHERE url = ?1", [&it.url], |r| r.get(0)).optional()?;
+        let added = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+        self.0.execute(
+            "INSERT INTO library (url, title, summary, kind, category, tags, source, meta, added)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT (url) DO UPDATE SET title = excluded.title, summary = excluded.summary, kind = excluded.kind,
+               category = excluded.category, tags = excluded.tags,
+               source = CASE excluded.source WHEN '' THEN source ELSE excluded.source END,
+               meta = CASE excluded.meta WHEN '' THEN meta ELSE excluded.meta END",
+            params![it.url, it.title, it.summary, it.kind, it.category, it.tags.join(","), it.source, it.meta, added],
+        )?;
+        let id = self.0.query_row("SELECT id FROM library WHERE url = ?1", [&it.url], |r| r.get(0))?;
+        Ok((id, existing.is_none()))
+    }
+
+    /// Newest first.
+    pub fn library(&self) -> Res<Vec<LibraryItem>> {
+        let mut st = self.0.prepare(
+            "SELECT id, url, title, summary, kind, category, tags, source, meta, added FROM library ORDER BY id DESC")?;
+        let rows = st.query_map([], |r| {
+            let tags: String = r.get(6)?;
+            Ok(LibraryItem {
+                id: r.get(0)?, url: r.get(1)?, title: r.get(2)?, summary: r.get(3)?, kind: r.get(4)?, category: r.get(5)?,
+                tags: tags.split(',').filter(|t| !t.is_empty()).map(str::to_owned).collect(),
+                source: r.get(7)?, meta: r.get(8)?, added: r.get(9)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn library_item(&self, id: i64) -> Res<Option<LibraryItem>> {
+        Ok(self.library()?.into_iter().find(|i| i.id == id))
+    }
+
+    pub fn update_library(&self, it: &LibraryItem) -> Res<bool> {
+        Ok(self.0.execute(
+            "UPDATE library SET title = ?2, summary = ?3, kind = ?4, category = ?5, tags = ?6 WHERE id = ?1",
+            params![it.id, it.title, it.summary, it.kind, it.category, it.tags.join(",")],
+        )? > 0)
+    }
+
+    pub fn delete_library(&self, id: i64) -> Res<bool> {
+        Ok(self.0.execute("DELETE FROM library WHERE id = ?1", [id])? > 0)
     }
 
     pub fn delete_note(&self, id: i64) -> Res<bool> {

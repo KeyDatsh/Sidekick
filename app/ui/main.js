@@ -1187,6 +1187,71 @@ const views = {
     ];
   },
 
+  // The library: useful things kept by the assistant, found by words, category, kind and tags.
+  library() {
+    const items = ui.snap.library;
+    const q = (ui.libQuery || '').toLowerCase().split(/\s+/).filter(Boolean);
+    const picked = ui.libTags || [];
+    const count = (list) => list.reduce((m, k) => m.set(k, (m.get(k) || 0) + 1), new Map());
+    const categories = [...count(items.map((i) => i.category).filter(Boolean))].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    const kinds = [...count(items.map((i) => i.kind))].sort((a, b) => b[1] - a[1]);
+    const shown = items.filter((i) => (!ui.libCategory || i.category === ui.libCategory)
+      && (!ui.libKind || i.kind === ui.libKind)
+      && picked.every((t) => i.tags.includes(t))
+      && q.every((w) => `${i.title} ${i.summary} ${i.tags.join(' ')} ${i.url} ${i.source} ${i.category}`.toLowerCase().includes(w)));
+    // Tags of what is shown, most used first; the picked ones always there.
+    const tags = [...count(shown.flatMap((i) => i.tags))].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    picked.filter((t) => !tags.some(([k]) => k === t)).forEach((t) => tags.unshift([t, 0]));
+    const toggleTag = (t) => { ui.libTags = picked.includes(t) ? picked.filter((x) => x !== t) : [...picked, t]; draw(); };
+    const chip = (label, on, onclick, title) => h(`button.chip.lib-chip${on ? '.on' : ''}`, { onclick, title }, label);
+    const search = h('input', {
+      value: ui.libQuery || '', placeholder: 'Search the library', 'data-focus': '',
+      oninput: (e) => { ui.libQuery = e.target.value; draw(); },
+    });
+    const add = h('input', {
+      placeholder: 'A link or a Telegram @channel, then Enter: the assistant reads it and keeps what is useful',
+      onkeydown: (e) => {
+        const v = e.target.value.trim();
+        if (e.key !== 'Enter' || !v) return;
+        askAssistant(`Look at ${v} and save what is useful from it to my library.`);
+        e.target.value = '';
+        toast('The assistant is reading it', true);
+      },
+    });
+    const filtered = Boolean(ui.libCategory || ui.libKind || picked.length || q.length);
+    const card = (i) => h('div.card.lib-card', {},
+      h('div.row', {},
+        h('button.link.grow.clip', { title: i.url, onclick: act(() => call('open_link', { url: i.url })) }, h('b', {}, i.title)),
+        h('span.chip', {}, i.kind),
+        i.meta && h('span.dim', {}, i.meta),
+        h('button.ghost', { title: 'Copy the link', onclick: () => call('copy_text', { text: i.url }).then(() => toast('Copied', true)) }, 'Copy'),
+        h('button.ghost', { title: 'Remove from the library', onclick: act(() => call('delete_library_item', { id: i.id })) }, '✕')),
+      i.summary && h('div.lib-summary', {}, i.summary),
+      h('div.lib-chips', {},
+        i.category && chip(i.category, ui.libCategory === i.category, () => { ui.libCategory = ui.libCategory === i.category ? '' : i.category; draw(); }, 'Category'),
+        i.tags.map((t) => chip(`#${t}`, picked.includes(t), () => toggleTag(t))),
+        h('span.grow'),
+        h('span.dim', {}, [i.source && `from ${i.source}`, dayShort(i.added.slice(0, 10))].filter(Boolean).join(' · '))));
+    return [
+      header(),
+      h('div.row', {}, search, filtered && h('button.ghost', { onclick: () => { ui.libQuery = ''; ui.libCategory = ''; ui.libKind = ''; ui.libTags = []; draw(); } }, 'Clear')),
+      items.length > 0 && h('div.lib-chips', {},
+        chip(`All · ${items.length}`, !ui.libCategory, () => { ui.libCategory = ''; draw(); }),
+        categories.map(([c, n]) => chip(`${c} · ${n}`, ui.libCategory === c, () => { ui.libCategory = ui.libCategory === c ? '' : c; draw(); }))),
+      items.length > 0 && h('div.lib-chips', {},
+        kinds.map(([k, n]) => chip(`${k} · ${n}`, ui.libKind === k, () => { ui.libKind = ui.libKind === k ? '' : k; draw(); })),
+        h('span.lib-sep'),
+        tags.slice(0, 40).map(([t, n]) => chip(n ? `#${t} ${n}` : `#${t}`, picked.includes(t), () => toggleTag(t)))),
+      h('div.scroll', { style: 'gap:8px' },
+        !items.length && h('span.dim.note', {}, 'Nothing kept yet. Paste a link or a Telegram channel below, or tell the assistant ' +
+          '“look at @channel and save the useful tools to my library”.'),
+        items.length > 0 && !shown.length && h('span.dim.note', {}, 'Nothing matches.'),
+        filtered && shown.length > 0 && h('span.dim', {}, `${shown.length} of ${items.length}`),
+        shown.slice(0, 200).map(card)),
+      add,
+    ];
+  },
+
   meeting() {
     const s = meeting.status;
     const toggle = h(s.running ? 'button' : 'button.primary', {

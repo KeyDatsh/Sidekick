@@ -15,6 +15,7 @@ mod alerts;
 mod inbox;
 mod limits;
 mod jobs;
+mod library;
 mod llm;
 mod meeting;
 mod pc;
@@ -246,6 +247,7 @@ struct Snapshot {
     voice: voice::Status,
     reminders: Vec<db::Reminder>,
     notes: Vec<db::Note>,
+    library: Vec<db::LibraryItem>,
     inbox: inbox::View,
     alerts: alerts::View,
 }
@@ -305,6 +307,7 @@ fn snapshot(handle: AppHandle, app: State<App>, day: Option<String>) -> Cmd<Snap
         voice,
         reminders: db.reminders().map_err(err)?,
         notes: db.notes("", 200).map_err(err)?,
+        library: db.library().map_err(err)?,
         inbox,
         alerts: alerts::view(),
         today,
@@ -605,6 +608,11 @@ fn test_voice() {
 #[tauri::command]
 fn delete_note(app: State<App>, id: i64) -> Cmd<()> {
     app.db().delete_note(id).map(|_| ()).map_err(err)
+}
+
+#[tauri::command]
+fn delete_library_item(app: State<App>, id: i64) -> Cmd<()> {
+    app.db().delete_library(id).map(|_| ()).map_err(err)
 }
 
 #[tauri::command]
@@ -1098,7 +1106,7 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             snapshot, plan_seen, add_project, archive_project, add_task, update_task, move_task, set_done,
-            set_started, reorder_tasks, delete_task, open_apps, start_work, finish_work, clipboard_draft, copy_text, report, assign_folder, folder_links, forget_folder, generate_report, ai_task, save_task_memo, ask_assistant, new_conversation, stop_speaking, answer_assistant, test_voice, add_note, delete_note, cancel_reminder, chats_status, request_chats_export, calendar_day, calendar_week, connect_claude_limits, disconnect_claude_limits, update_work_items, deck_status, set_mode, run_protocol, stop_all, set_inbox_secret, check_inbox, outlook_sign_in, accept_suggestion, dismiss_suggestion, add_jira_issue, open_link,
+            set_started, reorder_tasks, delete_task, open_apps, start_work, finish_work, clipboard_draft, copy_text, report, assign_folder, folder_links, forget_folder, generate_report, ai_task, save_task_memo, ask_assistant, new_conversation, stop_speaking, answer_assistant, test_voice, add_note, delete_note, delete_library_item, cancel_reminder, chats_status, request_chats_export, calendar_day, calendar_week, connect_claude_limits, disconnect_claude_limits, update_work_items, deck_status, set_mode, run_protocol, stop_all, set_inbox_secret, check_inbox, outlook_sign_in, accept_suggestion, dismiss_suggestion, add_jira_issue, open_link,
             claude_auth_source, start_claude_login, finish_claude_login, cancel_claude_login, set_api_key, save_settings, start_meeting, stop_meeting, audio_devices, deactivate, set_layout, meeting_window, quit
         ])
         .setup(|app| {
