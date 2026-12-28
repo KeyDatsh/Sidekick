@@ -478,7 +478,8 @@ fn decode(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let Some(end) = rest[..rest.len().min(10)].find(';') else {
+        // Within the next few characters (not bytes: the text around may be Cyrillic).
+        let Some(end) = rest.char_indices().take(10).find(|&(_, c)| c == ';').map(|(j, _)| j) else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -562,6 +563,7 @@ mod tests {
         assert_eq!(strip_html(html), "Hello world & more\n\nNext — line");
         assert_eq!(links(html, "https://site.io"), vec!["https://site.io/x"]);
         assert_eq!(meta("<meta property=\"og:title\" content=\"A &amp; B\">", "og:title"), "A & B");
+        assert_eq!(decode("Інструменти & сервіси &amp; ще"), "Інструменти & сервіси & ще");
         assert_eq!(json_string_after("x\"shortDescription\":\"Line\\nTwo \\\"q\\\"\",", "\"shortDescription\":\""), Some("Line\nTwo \"q\"".into()));
     }
 

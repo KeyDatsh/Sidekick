@@ -516,7 +516,9 @@ fn ask(handle: &AppHandle, auth: &llm::Auth, text: &str) -> Result<Turn, String>
                 for call in blocks.iter().filter(|b| b["type"] == "tool_use") {
                     stopped()?;
                     let name = call["name"].as_str().unwrap_or_default();
-                    let (label, result) = run(handle, name, &call["input"]);
+                    // A tool that panics fails alone: the request goes on and Claude hears what went wrong.
+                    let (label, result) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(handle, name, &call["input"])))
+                        .unwrap_or_else(|_| (format!("{name} failed"), Err(format!("The tool {name} crashed; try another way"))));
                     let outcome = result.as_ref().map_or_else(|e| format!("error: {e}"), |_| "ok".into());
                     log(handle, "tool", &format!("{name} {} -> {outcome}", call["input"]));
                     step(handle, &label);
